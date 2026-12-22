@@ -26,7 +26,7 @@ impl ResourceUtilization {
         let cpu_percent = host_cpu_percent
             .zip(process_cpu_percent)
             .map(|(host, process)| host.max(process));
-        let flow_map_percent = flow_map_complete
+        let flow_map_percent = (flow_map_complete && max_active_flows > 0)
             .then(|| percent(flow_entries as f64, f64::from(max_active_flows)));
         let overall_percent = cpu_percent
             .zip(network_percent)
@@ -48,8 +48,8 @@ impl ResourceUtilization {
 ///
 /// Host CPU includes kernel and softirq work performed by XDP. Network
 /// utilization is the busiest RX/TX direction across every interface where
-/// XLB successfully attached. Flow-map utilization uses the map's compile-time
-/// directional-entry capacity.
+/// XLB successfully attached. Flow-map utilization uses the configured
+/// `FLOW_MAP` directional-entry capacity.
 pub struct ResourceSampler {
     cpu: CpuSampler,
     network: NetworkSampler,
@@ -66,7 +66,7 @@ impl ResourceSampler {
         Self {
             cpu: CpuSampler::new(),
             network: NetworkSampler::new(attached_interfaces, network_capacity_mbps),
-            max_active_flows: max_active_flows.max(1),
+            max_active_flows,
         }
     }
 
@@ -156,6 +156,11 @@ mod tests {
         );
         assert_eq!(utilization.flow_map_percent, Some(25.0));
         assert_eq!(utilization.overall_percent, Some(25.0));
+
+        let zero_cap =
+            ResourceUtilization::from_components(Some(10.0), Some(10.0), Some(10.0), 100, 0, true);
+        assert_eq!(zero_cap.flow_map_percent, None);
+        assert_eq!(zero_cap.overall_percent, None);
     }
 
     #[test]

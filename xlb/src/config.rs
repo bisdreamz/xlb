@@ -171,6 +171,9 @@ pub struct ResourceConfig {
     pub max_active_flows: u32,
 }
 
+pub const MIN_ACTIVE_FLOWS: u32 = 1_024;
+pub const MAX_CONFIGURABLE_ACTIVE_FLOWS: u32 = 16_000_000;
+
 const fn default_max_active_flows() -> u32 {
     consts::MAX_ACTIVE_FLOWS
 }
@@ -301,8 +304,19 @@ impl XlbConfig {
         if self.resources.network_capacity_mbps == Some(0) {
             bail!("Network capacity must be greater than zero megabits per second");
         }
-        if self.resources.max_active_flows < 1_024 {
-            bail!("resources.max_active_flows must be at least 1024 directional flow entries");
+        if self.resources.max_active_flows < MIN_ACTIVE_FLOWS
+            || self.resources.max_active_flows > MAX_CONFIGURABLE_ACTIVE_FLOWS
+        {
+            bail!(
+                "resources.max_active_flows must be between {} and {} directional flow entries",
+                MIN_ACTIVE_FLOWS,
+                MAX_CONFIGURABLE_ACTIVE_FLOWS
+            );
+        }
+        if !self.resources.max_active_flows.is_multiple_of(2) {
+            bail!(
+                "resources.max_active_flows must be even (each connection uses 2 directional entries)"
+            );
         }
         if !self.steering.ewma_alpha.is_finite()
             || self.steering.ewma_alpha <= 0.0
@@ -562,17 +576,25 @@ shutdown_timeout: 15
 
     #[test]
     fn load_defaults_and_validates_max_active_flows() {
+        assert_eq!(ResourceConfig::default().max_active_flows, consts::MAX_ACTIVE_FLOWS);
         let default_cfg =
             load_test_config("default-max-flows", MINIMAL_CONFIG).expect("default config loads");
         assert_eq!(default_cfg.resources.max_active_flows, consts::MAX_ACTIVE_FLOWS);
 
-        let custom_yaml = format!("{MINIMAL_CONFIG}\nresources:\n  max_active_flows: 4000000\n");
-        let custom_cfg =
-            load_test_config("custom-max-flows", &custom_yaml).expect("custom max flows loads");
-        assert_eq!(custom_cfg.resources.max_active_flows, 4_000_000);
+        for valid in [MIN_ACTIVE_FLOWS, 4_000_000, MAX_CONFIGURABLE_ACTIVE_FLOWS] {
+            let yaml = format!("{MINIMAL_CONFIG}\nresources:\n  max_active_flows: {valid}\n");
+            let cfg = load_test_config(&format!("valid-max-flows-{valid}"), &yaml)
+                .expect("valid max_active_flows must load");
+            assert_eq!(cfg.resources.max_active_flows, valid);
+        }
 
-        let tiny_yaml = format!("{MINIMAL_CONFIG}\nresources:\n  max_active_flows: 512\n");
-        assert!(load_test_config("tiny-max-flows", &tiny_yaml).is_err());
+        for invalid in [0, 512, 1023, 1025, MAX_CONFIGURABLE_ACTIVE_FLOWS + 2] {
+            let yaml = format!("{MINIMAL_CONFIG}\nresources:\n  max_active_flows: {invalid}\n");
+            assert!(
+                load_test_config(&format!("invalid-max-flows-{invalid}"), &yaml).is_err(),
+                "expected max_active_flows={invalid} to fail validation"
+            );
+        }
     }
 
     #[test]

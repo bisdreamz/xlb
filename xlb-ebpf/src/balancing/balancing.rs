@@ -26,6 +26,6 @@ pub fn select_backend(
 
     match strategy {
         Strategy::RoundRobin => roundrobin::select_backend(backends, bank_offset, count),
-        Strategy::P2cPps => p2c::select_backend(backends, bank_offset, count),
+        Strategy::Pps => p2c::select_backend(backends, bank_offset, count),
     }
 }

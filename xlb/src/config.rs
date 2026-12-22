@@ -213,10 +213,10 @@ pub struct XlbConfig {
     /// only nat is supported
     #[serde(default)]
     pub mode: RoutingMode,
-    /// Backend selection strategy (`round_robin` or `p2c_pps`).
+    /// Backend selection strategy (`round_robin` or `pps`).
     #[serde(default)]
     pub strategy: Strategy,
-    /// Tuning knobs for PPS-based steering (`strategy: p2c_pps`).
+    /// Tuning knobs for PPS-based steering (`strategy: pps`).
     #[serde(default)]
     pub steering: PpsSteeringConfig,
     /// The duration by which an inactive flow,
@@ -534,16 +534,16 @@ shutdown_timeout: 15
     }
 
     #[test]
-    fn load_defaults_strategy_to_round_robin_and_accepts_p2c_pps() {
+    fn load_defaults_strategy_to_round_robin_and_accepts_pps() {
         let default_cfg =
             load_test_config("default-strategy", MINIMAL_CONFIG).expect("default config must load");
         assert_eq!(default_cfg.strategy, Strategy::RoundRobin);
 
         let yaml = format!(
-            "{MINIMAL_CONFIG}\nstrategy: p2c_pps\nsteering:\n  ewma_alpha: 0.3\n  ramp_duration_secs: 45\n  min_ramp_factor: 0.2\n  pps_floor: 50.0\n"
+            "{MINIMAL_CONFIG}\nstrategy: pps\nsteering:\n  ewma_alpha: 0.3\n  ramp_duration_secs: 45\n  min_ramp_factor: 0.2\n  pps_floor: 50.0\n"
         );
-        let cfg = load_test_config("p2c-strategy", &yaml).expect("p2c_pps config must load");
-        assert_eq!(cfg.strategy, Strategy::P2cPps);
+        let cfg = load_test_config("pps-strategy", &yaml).expect("pps config must load");
+        assert_eq!(cfg.strategy, Strategy::Pps);
         assert_eq!(cfg.steering.ewma_alpha, 0.3);
         assert_eq!(cfg.steering.ramp_duration_secs, 45);
         assert_eq!(cfg.steering.min_ramp_factor, 0.2);

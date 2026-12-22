@@ -13,7 +13,7 @@ use schemars::JsonSchema;
 pub enum Strategy {
     #[default]
     RoundRobin,
-    P2cPps,
+    Pps,
 }
 
 #[cfg(feature = "user")]

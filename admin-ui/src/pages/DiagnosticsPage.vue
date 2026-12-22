@@ -41,7 +41,10 @@ const resourceSeries = computed(() => [
   { name: 'Host CPU', color: '#167452', values: status.history.hostCpuPercent },
   { name: 'Process CPU', color: '#7199ad', values: status.history.processCpuPercent },
   { name: 'Flow map', color: '#94ad3b', values: status.history.flowMapPercent },
+  { name: 'NAT ports', color: '#7b3422', values: status.history.natPortPercent },
 ])
+
+const dpErrors = computed(() => snapshot.value.dataplane.errors)
 </script>
 
 <template>
@@ -72,11 +75,30 @@ const resourceSeries = computed(() => [
           <span class="section-index">01 / Failed work</span>
           <h2>Traffic XLB could not route</h2>
         </div>
-        <span class="planned-badge">Coming soon</span>
+        <span v-if="!dpErrors" class="planned-badge">Unavailable</span>
       </header>
+      <dl v-if="dpErrors" class="detail-list">
+        <div>
+          <dt>Map insert failed</dt>
+          <dd>{{ integer.format(dpErrors.map_insert_failed_total) }}</dd>
+        </div>
+        <div>
+          <dt>No ephemeral ports</dt>
+          <dd>{{ integer.format(dpErrors.no_ephemeral_ports_total) }}</dd>
+        </div>
+        <div>
+          <dt>No backends (includes boot)</dt>
+          <dd>{{ integer.format(dpErrors.no_backends_total) }}</dd>
+        </div>
+        <div>
+          <dt>Other dataplane drops</dt>
+          <dd>{{ integer.format(dpErrors.other_total) }}</dd>
+        </div>
+      </dl>
       <ComingSoon
-        title="Failed-work counters are not collected yet"
-        description="No route-failure, map-insertion, port-allocation, malformed-packet, or repair values are estimated here. This panel will activate after reviewed per-CPU counters reach the status API."
+        v-else
+        title="Failed-work counters unavailable"
+        description="This status payload does not include per-CPU dataplane error counters."
       />
     </div>
   </section>

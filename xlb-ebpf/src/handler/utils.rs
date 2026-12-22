@@ -32,13 +32,14 @@ pub const fn handshake_bucket_for_ns(rtt_ns: u64) -> u32 {
 }
 
 #[inline(always)]
-pub fn record_handshake_latency_ns(rtt_ns: u64) {
+pub fn record_handshake_latency_ns(rtt_ns: u64) -> u32 {
     let bucket = handshake_bucket_for_ns(rtt_ns);
     if let Some(counter) = HANDSHAKE_LATENCY_HIST.get_ptr_mut(bucket) {
         unsafe {
             *counter = (*counter).wrapping_add(1);
         }
     }
+    bucket
 }
 
 #[inline(always)]

@@ -20,6 +20,7 @@ struct CumulativeTotals {
     closed_fin_by_server: u64,
     closed_rst_by_server: u64,
     orphaned: u64,
+    handshake_samples: u64,
     ingress_bytes: u64,
     egress_bytes: u64,
 }
@@ -427,6 +428,7 @@ fn backend_statuses(
             readiness_failures: 0,
             nat_port_percent: stats.flow_map_complete.then_some(0.0),
             connections: ConnectionStatus::default(),
+            handshake_latency: HandshakeLatencyStatus::default(),
             ingress: TrafficStatus::default(),
             egress: TrafficStatus::default(),
         });
@@ -444,6 +446,7 @@ fn backend_statuses(
             readiness_failures: 0,
             nat_port_percent: stats.flow_map_complete.then_some(0.0),
             connections: ConnectionStatus::default(),
+            handshake_latency: HandshakeLatencyStatus::default(),
             ingress: TrafficStatus::default(),
             egress: TrafficStatus::default(),
         });
@@ -454,6 +457,13 @@ fn backend_statuses(
         });
         backend.connections =
             connection_status(aggregate, sample_seconds, &CumulativeTotals::default());
+        backend.handshake_latency = HandshakeLatencyStatus {
+            p50_ms: aggregate.handshake_latency.p50_ms,
+            p95_ms: aggregate.handshake_latency.p95_ms,
+            p99_ms: aggregate.handshake_latency.p99_ms,
+            samples_per_second: finite_or_zero(aggregate.handshake_latency.samples_per_second),
+            samples_total: aggregate.handshake_latency.samples,
+        };
         backend.ingress = traffic_status(&aggregate.to_server, sample_seconds, 0);
         backend.egress = traffic_status(&aggregate.to_client, sample_seconds, 0);
     }
@@ -534,6 +544,7 @@ fn apply_cumulative_totals(backend: &mut BackendStatus, totals: &CumulativeTotal
     backend.connections.closed_fin_by_server_total = totals.closed_fin_by_server;
     backend.connections.closed_rst_by_server_total = totals.closed_rst_by_server;
     backend.connections.orphaned_total = totals.orphaned;
+    backend.handshake_latency.samples_total = totals.handshake_samples;
     backend.ingress.bytes_total = totals.ingress_bytes;
     backend.egress.bytes_total = totals.egress_bytes;
 }
@@ -561,6 +572,9 @@ fn add_to_totals(totals: &mut CumulativeTotals, aggregate: &AggregateFlowStats) 
     totals.orphaned = totals
         .orphaned
         .saturating_add(u64::from(aggregate.to_server.orphaned_conns));
+    totals.handshake_samples = totals
+        .handshake_samples
+        .saturating_add(aggregate.handshake_latency.samples);
     totals.ingress_bytes = totals
         .ingress_bytes
         .saturating_add(aggregate.to_server.bytes_transferred);

@@ -142,7 +142,7 @@ const build = async () => {
             stroke: muted,
             grid: { stroke: grid, width: 1, dash: [2, 4] },
             ticks: { stroke: grid },
-            size: 60,
+            size: 84,
             values: (_plot, values) => values.map(axisValue),
           },
         ],

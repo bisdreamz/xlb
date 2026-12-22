@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import type { Backend } from '../types'
+import CloseBreakdown from './CloseBreakdown.vue'
 import ComingSoon from './ComingSoon.vue'
 import HelpTip from './HelpTip.vue'
 import UPlotChart from './UPlotChart.vue'
@@ -36,7 +37,15 @@ const historyViewLabels: Record<HistoryView, string> = {
   latency: 'Latency',
   traffic: 'Traffic',
 }
-const futureView = (view: HistoryView) => view === 'closures' || view === 'latency'
+const formatMs = (v: number | null | undefined) => {
+  if (v === null || v === undefined) return '—'
+  if (v < 0.01) return '< 0.01 ms'
+  return `${v.toFixed(2)} ms`
+}
+const hasCloseData = computed(() => Boolean(props.backend?.hasCloseBreakdown))
+const hasLatencyData = computed(() => (props.backend?.handshakeSamplesTotal ?? 0) > 0)
+const unavailableView = (view: HistoryView) =>
+  (view === 'closures' && !hasCloseData.value) || (view === 'latency' && !hasLatencyData.value)
 const drawer = ref<HTMLElement | null>(null)
 const closeButton = ref<HTMLButtonElement | null>(null)
 let returnFocus: HTMLElement | null = null
@@ -96,6 +105,14 @@ const chartSeries = computed(() => {
     return [
       { name: 'Ingress', color: '#ef4b23', values: props.backend.ingressHistory, fill: true },
       { name: 'Egress', color: '#167452', values: props.backend.egressHistory },
+    ]
+  }
+
+  if (historyView.value === 'latency') {
+    return [
+      { name: 'p50', color: '#167452', values: props.backend.handshakeP50History ?? [] },
+      { name: 'p95', color: '#ef4b23', values: props.backend.handshakeP95History ?? [] },
+      { name: 'p99', color: '#7b3422', values: props.backend.handshakeP99History ?? [] },
     ]
   }
 
@@ -164,7 +181,7 @@ const chartUnit = computed(
           <section class="drawer-section">
             <div class="drawer-section__title">
               <span>Current load</span>
-              <small>Live / 1 sec</small>
+              <small>1s sample rate</small>
             </div>
             <div class="drawer-metrics">
               <div>
@@ -207,36 +224,52 @@ const chartUnit = computed(
                 :key="view"
                 type="button"
                 :class="{ active: historyView === view }"
-                :disabled="futureView(view)"
-                :title="futureView(view) ? `${historyViewLabels[view]} coming soon` : undefined"
+                :disabled="unavailableView(view)"
+                :title="
+                  unavailableView(view) ? `${historyViewLabels[view]} waiting for data` : undefined
+                "
                 @click="historyView = view"
               >
-                <span>{{ historyViewLabels[view] }}</span
-                ><small v-if="futureView(view)">Coming soon</small>
+                <span>{{ historyViewLabels[view] }}</span>
               </button>
             </div>
             <div class="drawer-section__title">
               <span>{{ chartTitle }}</span>
-              <small v-if="futureView(historyView)" class="proposed-text">Coming soon</small>
-              <small v-else>In-browser history</small>
+              <small>In-browser history</small>
             </div>
-            <div v-if="!futureView(historyView)" class="drawer-chart-legend">
-              <span v-for="item in chartSeries" :key="item.name"
-                ><i :style="{ background: item.color }"></i>{{ item.name }}</span
-              >
-              <small>Up to 15 minutes</small>
-            </div>
-            <UPlotChart
-              v-if="!futureView(historyView)"
-              :series="chartSeries"
-              :unit="chartUnit"
+            <CloseBreakdown
+              v-if="historyView === 'closures' && hasCloseData"
+              stacked
+              :client-normal-history="backend.clientFinHistory ?? []"
+              :client-reset-history="backend.clientRstHistory ?? []"
+              :backend-normal-history="backend.backendFinHistory ?? []"
+              :backend-reset-history="backend.backendRstHistory ?? []"
+              :idle-timeout-history="backend.orphanedHistory ?? []"
+              :client-normal-current="backend.clientFinPerSecond ?? 0"
+              :client-reset-current="backend.clientRstPerSecond ?? 0"
+              :backend-normal-current="backend.backendFinPerSecond ?? 0"
+              :backend-reset-current="backend.backendRstPerSecond ?? 0"
+              :idle-timeout-current="backend.orphanedPerSecond"
               range-label="15 minutes"
-              compact
             />
+            <template v-else-if="!unavailableView(historyView)">
+              <div class="drawer-chart-legend">
+                <span v-for="item in chartSeries" :key="item.name"
+                  ><i :style="{ background: item.color }"></i>{{ item.name }}</span
+                >
+                <small>Up to 15 minutes</small>
+              </div>
+              <UPlotChart
+                :series="chartSeries"
+                :unit="chartUnit"
+                range-label="15 minutes"
+                compact
+              />
+            </template>
             <ComingSoon
               v-else
-              :title="`${chartTitle} is not collected yet`"
-              description="No values are estimated or simulated. This view will activate after its reviewed dataplane metrics and status API fields land."
+              :title="`Waiting for ${chartTitle.toLowerCase()} samples`"
+              description="Values will populate automatically as connections complete for this backend."
               compact
             />
             <p v-if="historyView === 'connections'" class="metric-boundary-note">
@@ -248,11 +281,24 @@ const chartUnit = computed(
           <section class="drawer-section">
             <div class="drawer-section__title">
               <span>Passive TCP handshake</span>
-              <small class="proposed-text">Coming soon</small>
+              <small v-if="hasLatencyData">
+                {{ integer.format(backend.handshakeSamplesPerSecond ?? 0) }}/s sampled
+              </small>
+              <small v-else>Waiting for samples</small>
             </div>
+            <dl v-if="hasLatencyData" class="detail-list">
+              <div><dt>p50</dt><dd>{{ formatMs(backend.handshakeP50Ms) }}</dd></div>
+              <div><dt>p95</dt><dd>{{ formatMs(backend.handshakeP95Ms) }}</dd></div>
+              <div><dt>p99</dt><dd>{{ formatMs(backend.handshakeP99Ms) }}</dd></div>
+              <div>
+                <dt>Total samples</dt>
+                <dd>{{ integer.format(backend.handshakeSamplesTotal ?? 0) }}</dd>
+              </div>
+            </dl>
             <ComingSoon
-              title="Passive TCP handshake latency is not collected yet"
-              description="No p50, p95, p99, or sample-rate values are estimated or simulated. These fields will appear after the reviewed dataplane timing metric and status API extension land."
+              v-else
+              title="Waiting for backend handshake samples"
+              description="SYN to SYN-ACK latency will populate automatically as new connections complete on this backend."
               compact
             />
           </section>

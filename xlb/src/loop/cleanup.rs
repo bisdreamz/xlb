@@ -277,7 +277,7 @@ mod tests {
             rst_is_src: false,
             pair_invalid: false,
             pair_ready: true,
-            _reserved: [0; 1],
+            handshake_bucket: 0,
             pair_tag: 1,
         }
     }

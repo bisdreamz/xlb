@@ -3,6 +3,7 @@ export type BackendSortKey =
   | 'name'
   | 'state'
   | 'timeInPoolSeconds'
+  | 'timeHealthySeconds'
   | 'activeConnections'
   | 'newConnectionsPerSecond'
   | 'ingressMbps'
@@ -34,6 +35,24 @@ export interface Backend {
   egressHistory: number[]
   openedHistory: number[]
   closedHistory: number[]
+  hasCloseBreakdown?: boolean
+  clientFinPerSecond?: number
+  clientRstPerSecond?: number
+  backendFinPerSecond?: number
+  backendRstPerSecond?: number
+  clientFinHistory?: number[]
+  clientRstHistory?: number[]
+  backendFinHistory?: number[]
+  backendRstHistory?: number[]
+  orphanedHistory?: number[]
+  handshakeP50Ms?: number | null
+  handshakeP95Ms?: number | null
+  handshakeP99Ms?: number | null
+  handshakeSamplesPerSecond?: number
+  handshakeSamplesTotal?: number
+  handshakeP50History?: Array<number | null>
+  handshakeP95History?: Array<number | null>
+  handshakeP99History?: Array<number | null>
 }
 
 export interface ChartSeries {

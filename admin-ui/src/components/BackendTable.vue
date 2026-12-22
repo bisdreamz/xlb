@@ -63,6 +63,15 @@ const duration = (seconds: number | null) => {
               In pool <i>{{ sortMark('timeInPoolSeconds') }}</i>
             </button>
           </th>
+          <th class="numeric" :aria-sort="sortAria('timeHealthySeconds')">
+            <button
+              type="button"
+              title="Continuous time accepting new connections (resets on readiness drops)"
+              @click="$emit('sort', 'timeHealthySeconds')"
+            >
+              Healthy <i>{{ sortMark('timeHealthySeconds') }}</i>
+            </button>
+          </th>
           <th class="numeric" :aria-sort="sortAria('activeConnections')">
             <button type="button" @click="$emit('sort', 'activeConnections')">
               Active <i>{{ sortMark('activeConnections') }}</i>
@@ -116,6 +125,16 @@ const duration = (seconds: number | null) => {
           </td>
           <td class="numeric" data-label="Time in pool">
             {{ duration(backend.timeInPoolSeconds) }}
+          </td>
+          <td
+            class="numeric"
+            data-label="Healthy"
+            :class="{ danger: (backend.readinessFailures ?? 0) > 0 }"
+          >
+            {{ duration(backend.timeHealthySeconds ?? null) }}
+            <small v-if="(backend.readinessFailures ?? 0) > 0">
+              · {{ backend.readinessFailures }} drop{{ backend.readinessFailures === 1 ? '' : 's' }}
+            </small>
           </td>
           <td class="numeric emphasis" data-label="Active">
             {{ integer.format(backend.activeConnections) }}

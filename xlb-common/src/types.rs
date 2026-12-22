@@ -151,10 +151,9 @@ pub struct Flow {
     pub pair_invalid: bool,
     /// Both directional entries have been installed and may be reused.
     pub pair_ready: bool,
-    /// Explicit bytes keep the following pair tag aligned without implicit,
-    /// potentially uninitialized padding.
-    #[doc(hidden)]
-    pub _reserved: [u8; 1],
+    /// Passive TCP handshake latency bucket (`0` = unmeasured, `1..=24` = log2 µs bucket + 1).
+    /// Occupies the 1-byte alignment slot before `pair_tag` so `size_of::<Flow>()` stays 160B.
+    pub handshake_bucket: u8,
     /// Generation shared by both directional entries of this flow pair.
     pub pair_tag: u32,
 }
@@ -257,7 +256,7 @@ mod tests {
         assert_eq!(core::mem::offset_of!(Flow, rst_is_src), 152);
         assert_eq!(core::mem::offset_of!(Flow, pair_invalid), 153);
         assert_eq!(core::mem::offset_of!(Flow, pair_ready), 154);
-        assert_eq!(core::mem::offset_of!(Flow, _reserved), 155);
+        assert_eq!(core::mem::offset_of!(Flow, handshake_bucket), 155);
         assert_eq!(core::mem::offset_of!(Flow, pair_tag), 156);
     }
 

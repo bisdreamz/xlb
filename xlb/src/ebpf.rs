@@ -1,7 +1,7 @@
 use crate::config::{XdpAttachMode, XlbConfig};
 use crate::status::{XdpAttachment, XdpAttachmentMode};
 use crate::system::ListenIface;
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use aya::maps::Array;
 use aya::programs::{Xdp, XdpMode};
 use aya::{Ebpf, EbpfLoader};
@@ -41,10 +41,20 @@ pub fn to_ebpf_config(cfg: &XlbConfig, iface: &ListenIface) -> EbpfConfig {
 pub fn load_ebpf_program(config: &XlbConfig, iface: &ListenIface) -> Result<LoadedEbpf> {
     let ebpf_config = to_ebpf_config(config, iface);
 
-    let mut ebpf = EbpfLoader::new().load(aya::include_bytes_aligned!(concat!(
-        env!("OUT_DIR"),
-        "/xlb-bpf"
-    )))?;
+    let max_flows = config.resources.max_active_flows;
+    let approx_mib = (u64::from(max_flows) * 256) / (1024 * 1024);
+    let mut loader = EbpfLoader::new();
+    loader.map_max_entries("FLOW_MAP", max_flows);
+    let mut ebpf = loader
+        .load(aya::include_bytes_aligned!(concat!(
+            env!("OUT_DIR"),
+            "/xlb-bpf"
+        )))
+        .with_context(|| {
+            format!(
+                "Failed to load eBPF program with resources.max_active_flows={max_flows} (~{approx_mib} MiB estimated FLOW_MAP kernel memory)"
+            )
+        })?;
 
     {
         let mut config_map: Array<_, EbpfConfig> = ebpf

@@ -8,6 +8,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use xlb_common::config::ebpf::Strategy;
 use xlb_common::config::routing::RoutingMode;
+use xlb_common::consts;
 use xlb_common::net::Proto;
 use xlb_common::types::PortMapping;
 
@@ -154,7 +155,7 @@ pub enum XdpAttachMode {
 }
 
 /// Capacity inputs that cannot always be discovered from virtual hardware.
-#[derive(Debug, Clone, Deserialize, Default, JsonSchema)]
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct ResourceConfig {
     /// Per-interface network capacity in megabits per second.
     ///
@@ -163,6 +164,27 @@ pub struct ResourceConfig {
     /// value supplies the denominator for network utilization.
     #[serde(default)]
     pub network_capacity_mbps: Option<u64>,
+    /// Maximum number of directional flow entries in the eBPF `FLOW_MAP` hash map
+    /// (2 entries per active connection). Resized at eBPF load time; defaults to
+    /// `1_000_000` (500,000 concurrent connections).
+    #[serde(default = "default_max_active_flows")]
+    pub max_active_flows: u32,
+}
+
+pub const MIN_ACTIVE_FLOWS: u32 = 1_024;
+pub const MAX_CONFIGURABLE_ACTIVE_FLOWS: u32 = 16_000_000;
+
+const fn default_max_active_flows() -> u32 {
+    consts::MAX_ACTIVE_FLOWS
+}
+
+impl Default for ResourceConfig {
+    fn default() -> Self {
+        Self {
+            network_capacity_mbps: None,
+            max_active_flows: default_max_active_flows(),
+        }
+    }
 }
 
 /// The user facing application config
@@ -281,6 +303,20 @@ impl XlbConfig {
         }
         if self.resources.network_capacity_mbps == Some(0) {
             bail!("Network capacity must be greater than zero megabits per second");
+        }
+        if self.resources.max_active_flows < MIN_ACTIVE_FLOWS
+            || self.resources.max_active_flows > MAX_CONFIGURABLE_ACTIVE_FLOWS
+        {
+            bail!(
+                "resources.max_active_flows must be between {} and {} directional flow entries",
+                MIN_ACTIVE_FLOWS,
+                MAX_CONFIGURABLE_ACTIVE_FLOWS
+            );
+        }
+        if !self.resources.max_active_flows.is_multiple_of(2) {
+            bail!(
+                "resources.max_active_flows must be even (each connection uses 2 directional entries)"
+            );
         }
         if !self.steering.ewma_alpha.is_finite()
             || self.steering.ewma_alpha <= 0.0
@@ -536,6 +572,29 @@ shutdown_timeout: 15
             .expect_err("zero network capacity cannot produce utilization");
 
         assert!(error.to_string().contains("Network capacity"));
+    }
+
+    #[test]
+    fn load_defaults_and_validates_max_active_flows() {
+        assert_eq!(ResourceConfig::default().max_active_flows, consts::MAX_ACTIVE_FLOWS);
+        let default_cfg =
+            load_test_config("default-max-flows", MINIMAL_CONFIG).expect("default config loads");
+        assert_eq!(default_cfg.resources.max_active_flows, consts::MAX_ACTIVE_FLOWS);
+
+        for valid in [MIN_ACTIVE_FLOWS, 4_000_000, MAX_CONFIGURABLE_ACTIVE_FLOWS] {
+            let yaml = format!("{MINIMAL_CONFIG}\nresources:\n  max_active_flows: {valid}\n");
+            let cfg = load_test_config(&format!("valid-max-flows-{valid}"), &yaml)
+                .expect("valid max_active_flows must load");
+            assert_eq!(cfg.resources.max_active_flows, valid);
+        }
+
+        for invalid in [0, 512, 1023, 1025, MAX_CONFIGURABLE_ACTIVE_FLOWS + 2] {
+            let yaml = format!("{MINIMAL_CONFIG}\nresources:\n  max_active_flows: {invalid}\n");
+            assert!(
+                load_test_config(&format!("invalid-max-flows-{invalid}"), &yaml).is_err(),
+                "expected max_active_flows={invalid} to fail validation"
+            );
+        }
     }
 
     #[test]

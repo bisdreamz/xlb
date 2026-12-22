@@ -5,13 +5,14 @@ use crate::r#loop::utils::LbFlowStats;
 use crate::metrics;
 use crate::provider::{BackendProvider, hosts_to_backends_with_routes};
 use crate::status::StatusState;
+use crate::steering::{SteeringPolicy, SteeringTrafficSnapshot};
 use crate::system::ResourceSampler;
 use anyhow::{Context, Result, anyhow};
 use aya::maps::{Array, HashMap, MapData, PerCpuArray};
 use log::{debug, trace, warn};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::task::JoinHandle;
 use tokio::time::interval;
 use xlb_common::consts;
@@ -25,6 +26,7 @@ pub struct MaintenanceLoopHandle {
 /// eBPF maps owned and periodically reconciled by the maintenance loop.
 pub struct MaintenanceMaps {
     pub backends: Array<MapData, Backend>,
+    pub backend_count: Array<MapData, u32>,
     pub flows: HashMap<MapData, FlowKeyV4, Flow>,
     pub flow_pair_invariants: PerCpuArray<MapData, u64>,
 }
@@ -73,6 +75,12 @@ pub struct MaintenanceLoop {
     provider: Arc<dyn BackendProvider>,
     /// Ebpf land backend destination
     ebpf_backends: Array<MapData, Backend>,
+    /// Number of active backends published in `ebpf_backends[0..count]`
+    ebpf_backend_count: Array<MapData, u32>,
+    /// Previous published backend count so shrinking only clears stale trailing slots
+    prev_backend_count: u32,
+    /// Control-plane steering policy producing per-backend load scores
+    steering: Box<dyn SteeringPolicy>,
     /// Live map of connection flows, see ['Flow']
     ebpf_flows: HashMap<MapData, FlowKeyV4, Flow>,
     /// Per-CPU count of flow-pair invariant repairs performed in eBPF.
@@ -110,10 +118,12 @@ impl MaintenanceLoop {
         tcp_time_wait_ttl: Duration,
         attached_interfaces: Vec<String>,
         network_capacity_mbps: Option<u64>,
+        steering: Box<dyn SteeringPolicy>,
         status: Arc<StatusState>,
     ) -> Self {
         let MaintenanceMaps {
             backends,
+            backend_count,
             flows,
             flow_pair_invariants,
         } = maps;
@@ -121,6 +131,9 @@ impl MaintenanceLoop {
             shutdown: OnceLock::new(),
             provider,
             ebpf_backends: backends,
+            ebpf_backend_count: backend_count,
+            prev_backend_count: 0,
+            steering,
             ebpf_flows: flows,
             flow_pair_invariants,
             orphan_ttl,
@@ -203,18 +216,47 @@ impl MaintenanceLoop {
         // counters.
         self.prev_flow_stats = new_prev_flow_stats;
 
+        let traffic = SteeringTrafficSnapshot {
+            flow_map_complete: stats.flow_map_complete,
+            pps_by_backend: stats
+                .backends
+                .iter()
+                .map(|(&ip, agg)| {
+                    (
+                        ip,
+                        agg.to_server.packets_per_second + agg.to_client.packets_per_second,
+                    )
+                })
+                .collect(),
+        };
+        let loads = self
+            .steering
+            .compute_loads(&new_backends, &traffic, Instant::now());
+        for (backend, load) in new_backends.iter_mut().zip(loads) {
+            backend.effective_load = load;
+        }
+
+        // Write active backends first, publish the new count, then clear only
+        // trailing slots left over from a previous larger pool. This prevents
+        // XDP from indexing a cleared slot during scale-down.
         for (i, backend) in new_backends.iter().enumerate() {
             self.ebpf_backends
                 .set(i as u32, backend, 0)
                 .expect("Failed to set backend entry");
         }
 
+        let new_count = new_backends.len() as u32;
+        self.ebpf_backend_count
+            .set(0, new_count, 0)
+            .expect("Failed to set backend count");
+
         let empty_backend = Backend::default();
-        for i in new_backends.len() as u32..consts::MAX_BACKENDS {
+        for i in new_count..self.prev_backend_count {
             self.ebpf_backends
                 .set(i, empty_backend, 0)
                 .expect("Failed to set empty sentinel backend!");
         }
+        self.prev_backend_count = new_count;
         trace!("Updated {} backends", new_backends.len());
 
         let cleanup = prune_orphaned_or_closed(

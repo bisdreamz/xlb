@@ -35,11 +35,11 @@ impl From<&Host> for Backend {
             ip,
             ip_ver: ver,
             src_iface_ip: 0,
+            effective_load: 0,
             src_iface_mac: [0; 6],
             next_hop_mac: [0; 6],
             src_iface_ifindex: 0,
             conns: 0,
-            bytes_transfer: 0,
         }
     }
 }

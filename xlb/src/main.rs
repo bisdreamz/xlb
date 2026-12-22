@@ -4,6 +4,7 @@ mod r#loop;
 mod metrics;
 mod provider;
 mod status;
+mod steering;
 mod system;
 
 use crate::config::{BackendSource, XlbConfig};
@@ -88,6 +89,10 @@ async fn main() -> anyhow::Result<()> {
         .take_map("BACKENDS")
         .ok_or_else(|| anyhow!("Failed to load BACKENDS map"))?
         .try_into()?;
+    let ebpf_backend_count: Array<_, u32> = ebpf
+        .take_map("BACKEND_COUNT")
+        .ok_or_else(|| anyhow!("Failed to load BACKEND_COUNT map"))?
+        .try_into()?;
     let ebpf_flows: HashMap<_, FlowKeyV4, Flow> = ebpf
         .take_map("FLOW_MAP")
         .ok_or_else(|| anyhow!("Failed to load FLOW_MAP map"))?
@@ -117,10 +122,13 @@ async fn main() -> anyhow::Result<()> {
     let mut admin_server =
         start_admin_server(config.admin.socket_addr(), status.clone(), admin_auth).await?;
 
+    let steering_policy = steering::build_policy(config.strategy, config.steering.clone());
+
     let maint_loop = MaintenanceLoop::new(
         provider.clone(),
         MaintenanceMaps {
             backends: ebpf_backends,
+            backend_count: ebpf_backend_count,
             flows: ebpf_flows,
             flow_pair_invariants,
         },
@@ -128,6 +136,7 @@ async fn main() -> anyhow::Result<()> {
         Duration::from_mins(1),
         attached_interfaces,
         config.resources.network_capacity_mbps,
+        steering_policy,
         status.clone(),
     );
 

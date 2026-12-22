@@ -32,9 +32,9 @@ pub struct Backend {
     /// can be ipv4 or ipv6
     pub ip: u128,
     pub src_iface_ip: u128,
-    /// Aggregate count of bytes transferred
-    /// across live connections
-    pub bytes_transfer: u64,
+    /// Userspace-published effective load score for adaptive steering (e.g. P2C PPS).
+    /// Lower values indicate less loaded backends.
+    pub effective_load: u64,
     pub src_iface_mac: [u8; 6],
     pub next_hop_mac: [u8; 6],
     pub src_iface_ifindex: u16,

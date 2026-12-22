@@ -1,3 +1,4 @@
+use crate::steering::PpsSteeringConfig;
 use anyhow::{Result, bail};
 use config::Config;
 use schemars::JsonSchema;
@@ -5,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
+use xlb_common::config::ebpf::Strategy;
 use xlb_common::config::routing::RoutingMode;
 use xlb_common::net::Proto;
 use xlb_common::types::PortMapping;
@@ -189,6 +191,12 @@ pub struct XlbConfig {
     /// only nat is supported
     #[serde(default)]
     pub mode: RoutingMode,
+    /// Backend selection strategy (`round_robin` or `p2c_pps`).
+    #[serde(default)]
+    pub strategy: Strategy,
+    /// Tuning knobs for PPS-based steering (`strategy: p2c_pps`).
+    #[serde(default)]
+    pub steering: PpsSteeringConfig,
     /// The duration by which an inactive flow,
     /// which has not seen any closure, is considered
     /// orphaned. Values below five minutes are raised
@@ -273,6 +281,21 @@ impl XlbConfig {
         }
         if self.resources.network_capacity_mbps == Some(0) {
             bail!("Network capacity must be greater than zero megabits per second");
+        }
+        if !self.steering.ewma_alpha.is_finite()
+            || self.steering.ewma_alpha <= 0.0
+            || self.steering.ewma_alpha > 1.0
+        {
+            bail!("steering.ewma_alpha must be in (0.0, 1.0]");
+        }
+        if !self.steering.min_ramp_factor.is_finite()
+            || self.steering.min_ramp_factor <= 0.0
+            || self.steering.min_ramp_factor > 1.0
+        {
+            bail!("steering.min_ramp_factor must be in (0.0, 1.0]");
+        }
+        if !self.steering.pps_floor.is_finite() || self.steering.pps_floor < 1.0 {
+            bail!("steering.pps_floor must be finite and >= 1.0");
         }
 
         if self.proto != Proto::Tcp {

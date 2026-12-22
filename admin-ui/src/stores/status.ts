@@ -55,6 +55,14 @@ interface BackendHistory {
   egressMbps: number[]
   openedPerSecond: number[]
   closedPerSecond: number[]
+  clientFinPerSecond: number[]
+  clientRstPerSecond: number[]
+  backendFinPerSecond: number[]
+  backendRstPerSecond: number[]
+  orphanedPerSecond: number[]
+  handshakeP50Ms: Array<number | null>
+  handshakeP95Ms: Array<number | null>
+  handshakeP99Ms: Array<number | null>
 }
 
 const backendHistories = reactive(new Map<string, BackendHistory>())
@@ -80,6 +88,14 @@ const appendBackendSamples = (status: StatusSnapshot) => {
         egressMbps: [],
         openedPerSecond: [],
         closedPerSecond: [],
+        clientFinPerSecond: [],
+        clientRstPerSecond: [],
+        backendFinPerSecond: [],
+        backendRstPerSecond: [],
+        orphanedPerSecond: [],
+        handshakeP50Ms: [],
+        handshakeP95Ms: [],
+        handshakeP99Ms: [],
       }
       backendHistories.set(backend.address, values)
     }
@@ -87,6 +103,30 @@ const appendBackendSamples = (status: StatusSnapshot) => {
     appendNumber(values.egressMbps, backend.egress.megabits_per_second, MAX_BACKEND_HISTORY_POINTS)
     appendNumber(values.openedPerSecond, backend.connections.opened_per_second, MAX_BACKEND_HISTORY_POINTS)
     appendNumber(values.closedPerSecond, backend.connections.closed_per_second, MAX_BACKEND_HISTORY_POINTS)
+    appendNumber(
+      values.clientFinPerSecond,
+      backend.connections.closed_fin_by_client_per_second ?? 0,
+      MAX_BACKEND_HISTORY_POINTS,
+    )
+    appendNumber(
+      values.clientRstPerSecond,
+      backend.connections.closed_rst_by_client_per_second ?? 0,
+      MAX_BACKEND_HISTORY_POINTS,
+    )
+    appendNumber(
+      values.backendFinPerSecond,
+      backend.connections.closed_fin_by_server_per_second ?? 0,
+      MAX_BACKEND_HISTORY_POINTS,
+    )
+    appendNumber(
+      values.backendRstPerSecond,
+      backend.connections.closed_rst_by_server_per_second ?? 0,
+      MAX_BACKEND_HISTORY_POINTS,
+    )
+    appendNumber(values.orphanedPerSecond, backend.connections.orphaned_per_second, MAX_BACKEND_HISTORY_POINTS)
+    appendResource(values.handshakeP50Ms, backend.handshake_latency?.p50_ms ?? null, MAX_BACKEND_HISTORY_POINTS)
+    appendResource(values.handshakeP95Ms, backend.handshake_latency?.p95_ms ?? null, MAX_BACKEND_HISTORY_POINTS)
+    appendResource(values.handshakeP99Ms, backend.handshake_latency?.p99_ms ?? null, MAX_BACKEND_HISTORY_POINTS)
   }
 
   for (const address of backendHistories.keys()) {
@@ -131,6 +171,14 @@ const emptyHistory = (): BackendHistory => ({
   egressMbps: [],
   openedPerSecond: [],
   closedPerSecond: [],
+  clientFinPerSecond: [],
+  clientRstPerSecond: [],
+  backendFinPerSecond: [],
+  backendRstPerSecond: [],
+  orphanedPerSecond: [],
+  handshakeP50Ms: [],
+  handshakeP95Ms: [],
+  handshakeP99Ms: [],
 })
 
 const liveBackend = (backend: StatusSnapshot['backends'][number]): Backend => {
@@ -160,6 +208,24 @@ const liveBackend = (backend: StatusSnapshot['backends'][number]): Backend => {
     egressHistory: values.egressMbps,
     openedHistory: values.openedPerSecond,
     closedHistory: values.closedPerSecond,
+    hasCloseBreakdown: backend.connections.closed_fin_by_client_per_second !== undefined,
+    clientFinPerSecond: backend.connections.closed_fin_by_client_per_second ?? 0,
+    clientRstPerSecond: backend.connections.closed_rst_by_client_per_second ?? 0,
+    backendFinPerSecond: backend.connections.closed_fin_by_server_per_second ?? 0,
+    backendRstPerSecond: backend.connections.closed_rst_by_server_per_second ?? 0,
+    clientFinHistory: values.clientFinPerSecond,
+    clientRstHistory: values.clientRstPerSecond,
+    backendFinHistory: values.backendFinPerSecond,
+    backendRstHistory: values.backendRstPerSecond,
+    orphanedHistory: values.orphanedPerSecond,
+    handshakeP50Ms: backend.handshake_latency?.p50_ms ?? null,
+    handshakeP95Ms: backend.handshake_latency?.p95_ms ?? null,
+    handshakeP99Ms: backend.handshake_latency?.p99_ms ?? null,
+    handshakeSamplesPerSecond: backend.handshake_latency?.samples_per_second ?? 0,
+    handshakeSamplesTotal: backend.handshake_latency?.samples_total ?? 0,
+    handshakeP50History: values.handshakeP50Ms,
+    handshakeP95History: values.handshakeP95Ms,
+    handshakeP99History: values.handshakeP99Ms,
   }
 }
 

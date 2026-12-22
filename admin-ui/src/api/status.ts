@@ -73,6 +73,7 @@ export interface BackendStatus {
   readiness_failures?: number
   nat_port_percent?: number | null
   connections: ConnectionStatus
+  handshake_latency?: HandshakeLatencyStatus
   ingress: TrafficStatus
   egress: TrafficStatus
 }

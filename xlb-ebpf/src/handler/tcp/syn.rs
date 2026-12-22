@@ -412,7 +412,7 @@ fn new_flow_to_server(
         pair_ready: false,
         pair_tag,
         counter_flow_key: *client_flow_key,
-        _reserved: [0; 1],
+        handshake_bucket: 0,
     }
 }
 
@@ -448,7 +448,7 @@ fn new_flow_to_client(
         pair_ready: true,
         pair_tag,
         counter_flow_key,
-        _reserved: [0; 1],
+        handshake_bucket: 0,
     }
 }
 
@@ -500,7 +500,7 @@ mod tests {
             rst_is_src: false,
             pair_invalid: false,
             pair_ready: true,
-            _reserved: [0; 1],
+            handshake_bucket: 0,
             pair_tag: 7,
         }
     }

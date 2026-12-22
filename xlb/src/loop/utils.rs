@@ -2,8 +2,39 @@ use crate::r#loop::metrics::Metrics;
 use crate::system::ResourceUtilization;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
+use xlb_common::consts;
 use xlb_common::types::FlowDirection::ToClient;
 use xlb_common::types::{Flow, FlowDirection, FlowKeyV4};
+
+/// Convert a log2 microsecond bucket index into its midpoint in milliseconds.
+/// Bucket `0` is `[0, 2µs)`, bucket `k >= 1` is `[2^k µs, 2^(k+1) µs)`.
+pub fn handshake_bucket_midpoint_ms(bucket: usize) -> f64 {
+    if bucket == 0 {
+        return 0.001;
+    }
+    let low_us = (1u64 << bucket) as f64;
+    let high_us = (1u64 << (bucket + 1)) as f64;
+    ((low_us + high_us) * 0.5) / 1_000.0
+}
+
+pub fn histogram_quantile_ms(
+    deltas: &[u64; consts::HANDSHAKE_HIST_BUCKETS as usize],
+    total: u64,
+    q: f64,
+) -> Option<f64> {
+    if total == 0 {
+        return None;
+    }
+    let target = ((total as f64) * q).ceil().max(1.0) as u64;
+    let mut running = 0u64;
+    for (bucket, &count) in deltas.iter().enumerate() {
+        running = running.saturating_add(count);
+        if running >= target {
+            return Some(handshake_bucket_midpoint_ms(bucket));
+        }
+    }
+    Some(handshake_bucket_midpoint_ms(deltas.len() - 1))
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct HandshakeLatencySummary {
@@ -31,6 +62,8 @@ pub struct AggregateFlowStats {
     /// Worst-case occupied NAT ephemeral ports across mapped destination ports on this backend
     /// (includes `TIME_WAIT` entries since they still hold an ephemeral port).
     pub max_nat_port_conns: u32,
+    /// Per-backend passive TCP handshake latency summary (from newly observed `ToClient` flows).
+    pub handshake_latency: HandshakeLatencySummary,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -111,6 +144,10 @@ pub fn aggregate_flow_stats(
 ) -> (LbFlowStats, HashMap<FlowKeyV4, (u32, u64, u64, u64)>) {
     let mut backends_map: HashMap<u128, AggregateFlowStats> = HashMap::new();
     let mut nat_ports_by_backend_port: HashMap<(u128, u32, u16), u32> = HashMap::new();
+    let mut handshake_hists_by_backend: HashMap<
+        u128,
+        [u64; consts::HANDSHAKE_HIST_BUCKETS as usize],
+    > = HashMap::new();
     let mut totals = AggregateFlowStats::default();
     let mut new_prev_flow_stats = HashMap::new();
     let mut flow_map_entries = 0u64;
@@ -185,6 +222,16 @@ pub fn aggregate_flow_stats(
                 .or_insert(0);
             *port_count = port_count.saturating_add(1);
 
+            if observation.is_new && flow.handshake_bucket > 0 {
+                let bucket = (flow.handshake_bucket - 1) as usize;
+                if bucket < consts::HANDSHAKE_HIST_BUCKETS as usize {
+                    let hist = handshake_hists_by_backend
+                        .entry(flow.backend_ip)
+                        .or_insert([0u64; consts::HANDSHAKE_HIST_BUCKETS as usize]);
+                    hist[bucket] = hist[bucket].saturating_add(1);
+                }
+            }
+
             add_flow_stats(&flow, &mut totals.to_client, observation);
             add_flow_stats(&flow, &mut backend.to_client, observation);
 
@@ -230,6 +277,20 @@ pub fn aggregate_flow_stats(
     for backend in backends_map.values_mut() {
         backend.to_server.active_clients = backend.client_set.len() as u32;
         backend.to_client.active_clients = backend.client_set.len() as u32;
+    }
+
+    for (backend_ip, hist) in handshake_hists_by_backend {
+        let samples: u64 = hist.iter().copied().sum();
+        if let Some(backend) = backends_map.get_mut(&backend_ip) {
+            backend.handshake_latency = HandshakeLatencySummary {
+                p50_ms: histogram_quantile_ms(&hist, samples, 0.50),
+                p95_ms: histogram_quantile_ms(&hist, samples, 0.95),
+                p99_ms: histogram_quantile_ms(&hist, samples, 0.99),
+                samples,
+                samples_per_second: samples as f64 / delta_secs,
+                samples_total: samples,
+            };
+        }
     }
 
     let mut max_nat_port_conns = 0u32;
@@ -328,7 +389,7 @@ mod tests {
             rst_is_src: false,
             pair_invalid: false,
             pair_ready: true,
-            _reserved: [0; 1],
+            handshake_bucket: 0,
             pair_tag: 1,
         }
     }

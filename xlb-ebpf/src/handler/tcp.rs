@@ -173,7 +173,8 @@ pub(super) fn existing_flow(
     // On the very first `ToClient` packet (`packets_transfer == 1` as initialized
     // at SYN), a backend `SYN|ACK` completes the passive backend handshake sample.
     if *direction == FlowDirection::ToClient && is_syn_ack && flow.packets_transfer == 1 {
-        utils::record_handshake_latency_ns(now_ns.saturating_sub(flow.created_at_ns));
+        let bucket = utils::record_handshake_latency_ns(now_ns.saturating_sub(flow.created_at_ns));
+        flow.handshake_bucket = (bucket + 1) as u8;
     }
 
     flow.bytes_transfer += packet.size();

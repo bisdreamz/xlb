@@ -193,6 +193,7 @@ pub struct BackendStatus {
     pub readiness_failures: u64,
     pub nat_port_percent: Option<f64>,
     pub connections: ConnectionStatus,
+    pub handshake_latency: HandshakeLatencyStatus,
     pub ingress: TrafficStatus,
     pub egress: TrafficStatus,
 }

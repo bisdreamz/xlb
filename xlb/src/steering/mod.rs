@@ -104,7 +104,7 @@ pub trait SteeringPolicy: Send + Sync {
 pub fn build_policy(strategy: Strategy, config: PpsSteeringConfig) -> Box<dyn SteeringPolicy> {
     match strategy {
         Strategy::RoundRobin => Box::new(EqualSteeringPolicy),
-        Strategy::P2cPps => Box::new(PpsSteeringPolicy::new(config)),
+        Strategy::Pps => Box::new(PpsSteeringPolicy::new(config)),
     }
 }
 

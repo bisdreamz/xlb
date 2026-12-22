@@ -1,7 +1,7 @@
 use crate::r#loop::cleanup::{CleanupSummary, prune_orphaned_or_closed};
 use crate::r#loop::metrics::Metrics;
 use crate::r#loop::utils;
-use crate::r#loop::utils::{DataplaneErrorCounts, LbFlowStats};
+use crate::r#loop::utils::{DataplaneErrorCounts, HandshakeLatencySummary, LbFlowStats};
 use crate::metrics;
 use crate::provider::{BackendProvider, hosts_to_backends_with_routes};
 use crate::status::StatusState;
@@ -30,6 +30,7 @@ pub struct MaintenanceMaps {
     pub flows: HashMap<MapData, FlowKeyV4, Flow>,
     pub flow_pair_invariants: PerCpuArray<MapData, u64>,
     pub dataplane_errors: PerCpuArray<MapData, u64>,
+    pub handshake_latency_hist: PerCpuArray<MapData, u64>,
 }
 
 impl MaintenanceLoopHandle {
@@ -90,6 +91,12 @@ pub struct MaintenanceLoop {
     dataplane_errors: PerCpuArray<MapData, u64>,
     /// Last cumulative dataplane error totals used to emit metric deltas.
     last_dataplane_errors: DataplaneErrorCounts,
+    /// Per-CPU log2 microsecond histogram of passive backend TCP handshake latency.
+    handshake_latency_hist: PerCpuArray<MapData, u64>,
+    /// Last cumulative bucket counts for `handshake_latency_hist`.
+    last_handshake_hist: [u64; consts::HANDSHAKE_HIST_BUCKETS as usize],
+    /// Monotonic timestamp of the last complete `handshake_latency_hist` sample.
+    last_handshake_hist_ns: u64,
     /// If a flow is active longer than this TTL it is considered
     /// to be an orpaned connection (closed w/o fin or rst)
     orphan_ttl: Duration,
@@ -103,10 +110,14 @@ pub struct MaintenanceLoop {
     last_run_ns: u64,
     /// Last cumulative dataplane invariant count used to emit metric deltas.
     last_flow_pair_invariants: u64,
-    /// Per-flow tracking for delta calculations: flow_key -> (bytes, packets)
-    /// Prevents underflow when flows are deleted and avoids improper
-    /// reported bandwidth dips during connection closures
-    prev_flow_stats: std::collections::HashMap<FlowKeyV4, (u64, u64)>,
+    /// Per-flow tracking for delta calculations:
+    /// `flow_key -> (pair_tag, bytes, packets, observed_at_ns)`.
+    /// Matching `pair_tag` prevents reused NAT ports / tuples from subtracting
+    /// a dead connection's counters, and per-flow timestamps normalize deltas
+    /// across partial scans.
+    prev_flow_stats: std::collections::HashMap<FlowKeyV4, (u32, u64, u64, u64)>,
+    /// Configured `FLOW_MAP` capacity used to bound raw iterator steps per scan.
+    max_active_flows: u32,
     /// Samples the bounded resources used by this XLB instance.
     resource_sampler: ResourceSampler,
     /// Suppresses repeated warnings while flow-map iteration remains incomplete.
@@ -133,6 +144,7 @@ impl MaintenanceLoop {
             flows,
             flow_pair_invariants,
             dataplane_errors,
+            handshake_latency_hist,
         } = maps;
         Self {
             shutdown: OnceLock::new(),
@@ -145,11 +157,15 @@ impl MaintenanceLoop {
             flow_pair_invariants,
             dataplane_errors,
             last_dataplane_errors: DataplaneErrorCounts::default(),
+            handshake_latency_hist,
+            last_handshake_hist: [0u64; consts::HANDSHAKE_HIST_BUCKETS as usize],
+            last_handshake_hist_ns: 0,
             orphan_ttl,
             tcp_time_wait_ttl,
             last_run_ns: 0,
             last_flow_pair_invariants: 0,
             prev_flow_stats: std::collections::HashMap::new(),
+            max_active_flows,
             resource_sampler: ResourceSampler::new(
                 attached_interfaces,
                 network_capacity_mbps,
@@ -189,7 +205,19 @@ impl MaintenanceLoop {
 
         let mut flow_iteration_errors = 0u64;
         let mut first_flow_iteration_error = None;
-        let flows = self.ebpf_flows.iter().filter_map(|entry| match entry {
+        let mut flow_iteration_truncated = false;
+        // Bound raw iterator steps so heavy concurrent XDP deletion churn
+        // (`BPF_MAP_GET_NEXT_KEY` restarts) can never stall the maintenance loop.
+        let max_scan_steps = (self.max_active_flows as usize).saturating_mul(2).max(2_048);
+        let mut scanned_steps = 0usize;
+        let flows = self.ebpf_flows.iter().take_while(|_| {
+            if scanned_steps >= max_scan_steps {
+                flow_iteration_truncated = true;
+                return false;
+            }
+            scanned_steps += 1;
+            true
+        }).filter_map(|entry| match entry {
             Ok(entry) => Some(entry),
             Err(error) => {
                 flow_iteration_errors = flow_iteration_errors.saturating_add(1);
@@ -207,7 +235,7 @@ impl MaintenanceLoop {
             now_ns,
         );
 
-        stats.flow_map_complete = flow_iteration_errors == 0;
+        stats.flow_map_complete = flow_iteration_errors == 0 && !flow_iteration_truncated;
         if flow_iteration_errors > 0 && !self.flow_iteration_error_reported {
             warn!(
                 "Flow-map iteration was incomplete (errors={}, first={}); suppressing flow-map and combined resource utilization until recovery",
@@ -327,6 +355,25 @@ impl MaintenanceLoop {
             );
         }
 
+        let sampled_hist = read_handshake_histogram(&self.handshake_latency_hist);
+        let hist_elapsed_ns = if self.last_handshake_hist_ns > 0 {
+            now_ns.saturating_sub(self.last_handshake_hist_ns)
+        } else {
+            now_ns.saturating_sub(self.last_run_ns)
+        };
+        let hist_elapsed_secs = if hist_elapsed_ns > 0 {
+            hist_elapsed_ns as f64 / 1_000_000_000.0
+        } else {
+            1.0
+        };
+        let (next_hist, hist_complete, hist_summary) =
+            merge_handshake_histogram(&self.last_handshake_hist, &sampled_hist, hist_elapsed_secs);
+        self.last_handshake_hist = next_hist;
+        if hist_complete {
+            self.last_handshake_hist_ns = now_ns;
+        }
+        stats.handshake_latency = hist_summary;
+
         apply_orphan_cleanup_stats(&mut stats, &cleanup);
 
         // Readiness describes the backend set actually committed to the BPF
@@ -437,6 +484,115 @@ fn merge_dataplane_errors(
             other: d_other,
         },
     )
+}
+
+fn read_handshake_histogram(
+    map: &PerCpuArray<MapData, u64>,
+) -> [Option<u64>; consts::HANDSHAKE_HIST_BUCKETS as usize] {
+    let mut out = [None; consts::HANDSHAKE_HIST_BUCKETS as usize];
+    for (bucket, slot) in out.iter_mut().enumerate() {
+        match map.get(&(bucket as u32), 0) {
+            Ok(values) => {
+                *slot = Some(
+                    values
+                        .iter()
+                        .fold(0u64, |sum, count| sum.saturating_add(*count)),
+                );
+            }
+            Err(err) => {
+                warn!("Failed to read handshake histogram bucket {bucket}: {err}");
+            }
+        }
+    }
+    out
+}
+
+/// Convert a log2 microsecond bucket index into its midpoint in milliseconds.
+/// Bucket `0` is `[0, 2µs)`, bucket `k >= 1` is `[2^k µs, 2^(k+1) µs)`.
+fn handshake_bucket_midpoint_ms(bucket: usize) -> f64 {
+    if bucket == 0 {
+        return 0.001; // 1 µs
+    }
+    let low_us = (1u64 << bucket) as f64;
+    let high_us = (1u64 << (bucket + 1)) as f64;
+    ((low_us + high_us) * 0.5) / 1_000.0
+}
+
+fn histogram_quantile_ms(
+    deltas: &[u64; consts::HANDSHAKE_HIST_BUCKETS as usize],
+    total: u64,
+    q: f64,
+) -> Option<f64> {
+    if total == 0 {
+        return None;
+    }
+    let target = ((total as f64) * q).ceil().max(1.0) as u64;
+    let mut running = 0u64;
+    for (bucket, &count) in deltas.iter().enumerate() {
+        running = running.saturating_add(count);
+        if running >= target {
+            return Some(handshake_bucket_midpoint_ms(bucket));
+        }
+    }
+    Some(handshake_bucket_midpoint_ms(deltas.len() - 1))
+}
+
+fn merge_handshake_histogram(
+    prev: &[u64; consts::HANDSHAKE_HIST_BUCKETS as usize],
+    sampled: &[Option<u64>; consts::HANDSHAKE_HIST_BUCKETS as usize],
+    elapsed_secs: f64,
+) -> (
+    [u64; consts::HANDSHAKE_HIST_BUCKETS as usize],
+    bool,
+    HandshakeLatencySummary,
+) {
+    // Require a complete read of all buckets before advancing the baseline or
+    // computing quantiles, so a transient bucket error cannot skew either this
+    // tick or the recovery tick.
+    if sampled.iter().any(Option::is_none) {
+        let total_samples = prev.iter().fold(0u64, |sum, c| sum.saturating_add(*c));
+        return (
+            *prev,
+            false,
+            HandshakeLatencySummary {
+                p50_ms: None,
+                p95_ms: None,
+                p99_ms: None,
+                samples: 0,
+                samples_per_second: 0.0,
+                samples_total: total_samples,
+            },
+        );
+    }
+
+    let mut next = *prev;
+    let mut deltas = [0u64; consts::HANDSHAKE_HIST_BUCKETS as usize];
+    let mut interval_samples = 0u64;
+    let mut total_samples = 0u64;
+
+    for i in 0..consts::HANDSHAKE_HIST_BUCKETS as usize {
+        let val = sampled[i].unwrap_or(prev[i]);
+        let delta = val.saturating_sub(prev[i]);
+        next[i] = val;
+        deltas[i] = delta;
+        interval_samples = interval_samples.saturating_add(delta);
+        total_samples = total_samples.saturating_add(next[i]);
+    }
+
+    let denom = if elapsed_secs.is_finite() && elapsed_secs > 0.0 {
+        elapsed_secs
+    } else {
+        1.0
+    };
+    let summary = HandshakeLatencySummary {
+        p50_ms: histogram_quantile_ms(&deltas, interval_samples, 0.50),
+        p95_ms: histogram_quantile_ms(&deltas, interval_samples, 0.95),
+        p99_ms: histogram_quantile_ms(&deltas, interval_samples, 0.99),
+        samples: interval_samples,
+        samples_per_second: interval_samples as f64 / denom,
+        samples_total: total_samples,
+    };
+    (next, true, summary)
 }
 
 fn apply_orphan_cleanup_stats(stats: &mut LbFlowStats, cleanup: &CleanupSummary) {
@@ -617,5 +773,33 @@ mod tests {
         assert_eq!(delta.no_backends, 0);
         assert_eq!(totals.other, 1);
         assert_eq!(delta.other, 0);
+    }
+
+    #[test]
+    fn merge_handshake_histogram_computes_quantiles_and_suppresses_partial_reads() {
+        let prev = [0u64; consts::HANDSHAKE_HIST_BUCKETS as usize];
+        let mut partial = [Some(0u64); consts::HANDSHAKE_HIST_BUCKETS as usize];
+        partial[9] = Some(50);
+        partial[12] = None; // transient read error suppresses quantiles and holds baseline
+        let (held, partial_ok, partial_summary) = merge_handshake_histogram(&prev, &partial, 1.0);
+        assert!(!partial_ok);
+        assert_eq!(held, prev);
+        assert_eq!(partial_summary.p50_ms, None);
+        assert_eq!(partial_summary.samples, 0);
+
+        let mut complete = [Some(0u64); consts::HANDSHAKE_HIST_BUCKETS as usize];
+        complete[9] = Some(50); // [512us, 1024us) -> midpoint 0.768ms
+        complete[10] = Some(45); // [1024us, 2048us) -> midpoint 1.536ms
+        complete[11] = Some(5); // [2048us, 4096us) -> midpoint 3.072ms
+
+        let (next, ok, summary) = merge_handshake_histogram(&held, &complete, 2.0);
+        assert!(ok);
+        assert_eq!(summary.samples, 100);
+        assert_eq!(summary.samples_per_second, 50.0);
+        assert_eq!(summary.samples_total, 100);
+        assert_eq!(summary.p50_ms, Some(0.768));
+        assert_eq!(summary.p95_ms, Some(1.536));
+        assert_eq!(summary.p99_ms, Some(3.072));
+        assert_eq!(next[9], 50);
     }
 }

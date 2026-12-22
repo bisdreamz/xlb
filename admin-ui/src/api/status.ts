@@ -26,8 +26,31 @@ export interface ConnectionStatus {
   opened_total: number
   closed_per_second: number
   closed_total: number
+  closed_fin_by_client_per_second?: number
+  closed_fin_by_client_total?: number
+  closed_rst_by_client_per_second?: number
+  closed_rst_by_client_total?: number
+  closed_fin_by_server_per_second?: number
+  closed_fin_by_server_total?: number
+  closed_rst_by_server_per_second?: number
+  closed_rst_by_server_total?: number
   orphaned_per_second: number
   orphaned_total: number
+}
+
+export interface HandshakeLatencyStatus {
+  p50_ms: number | null
+  p95_ms: number | null
+  p99_ms: number | null
+  samples_per_second: number
+  samples_total: number
+}
+
+export interface DataplaneErrorStatus {
+  map_insert_failed_total: number
+  no_ephemeral_ports_total: number
+  no_backends_total: number
+  other_total: number
 }
 
 export interface ResourceStatus {
@@ -36,6 +59,7 @@ export interface ResourceStatus {
   process_cpu_percent: number | null
   network_percent: number | null
   flow_map_percent: number | null
+  nat_port_percent?: number | null
   overall_percent: number | null
 }
 
@@ -45,6 +69,9 @@ export interface BackendStatus {
   discovered: boolean
   available_for_new_connections: boolean
   time_in_pool_seconds?: number
+  time_healthy_seconds?: number
+  readiness_failures?: number
+  nat_port_percent?: number | null
   connections: ConnectionStatus
   ingress: TrafficStatus
   egress: TrafficStatus
@@ -76,8 +103,10 @@ export interface StatusSnapshot {
     ports: Array<{ listen: number; backend: number }>
     directional_flow_entries: number
     flow_map_complete: boolean
+    errors?: DataplaneErrorStatus
   }
   connections: ConnectionStatus
+  handshake_latency?: HandshakeLatencyStatus
   ingress: TrafficStatus
   egress: TrafficStatus
   resources: ResourceStatus

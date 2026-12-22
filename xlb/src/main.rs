@@ -105,6 +105,10 @@ async fn main() -> anyhow::Result<()> {
         .take_map("DATAPLANE_ERRORS")
         .ok_or_else(|| anyhow!("Failed to load DATAPLANE_ERRORS map"))?
         .try_into()?;
+    let handshake_latency_hist: PerCpuArray<_, u64> = ebpf
+        .take_map("HANDSHAKE_LATENCY_HIST")
+        .ok_or_else(|| anyhow!("Failed to load HANDSHAKE_LATENCY_HIST map"))?
+        .try_into()?;
 
     let status = Arc::new(StatusState::new(StatusMetadata {
         service: service_name.clone(),
@@ -136,6 +140,7 @@ async fn main() -> anyhow::Result<()> {
             flows: ebpf_flows,
             flow_pair_invariants,
             dataplane_errors,
+            handshake_latency_hist,
         },
         Duration::from_secs(config.orphan_ttl_secs as u64),
         Duration::from_mins(1),

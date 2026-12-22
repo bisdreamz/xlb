@@ -205,6 +205,11 @@ impl FlowKeyV4 {
         }
     }
 
+    /// Destination IPv4 address encoded in this directional tuple.
+    pub const fn dst_ip(&self) -> u32 {
+        self.dst_ip
+    }
+
     /// Source port encoded in this directional tuple.
     pub const fn src_port(&self) -> u16 {
         self.src_port

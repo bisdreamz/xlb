@@ -15,7 +15,7 @@ use xlb_common::types::{Backend, Flow, FlowDirection, FlowKeyV4};
 
 // Keep the translated-port search bounded for eBPF verification. At 50% pool
 // occupancy, sixteen random probes reduce exhaustion from 1/32 to 1/65,536.
-const MAX_PORT_ATTEMPTS: usize = 16;
+const MAX_PORT_ATTEMPTS: usize = 32;
 
 #[map(name = "FLOW_PAIR_INVARIANTS")]
 static FLOW_PAIR_INVARIANTS: PerCpuArray<u64> = PerCpuArray::with_max_entries(1, 0);
@@ -63,7 +63,7 @@ pub fn handle_syn(
 ) -> Result<TcpOutcome, XlbErr> {
     match prepare_existing_syn(packet, flow_map) {
         ExistingSyn::Reuse => {
-            return existing_flow(packet, &FlowDirection::ToServer, flow_map);
+            return existing_flow(packet, &FlowDirection::ToServer, flow_map, false);
         }
         ExistingSyn::Drop => return Ok(TcpOutcome::DROP),
         ExistingSyn::Create => {}
@@ -75,7 +75,9 @@ pub fn handle_syn(
     match install_flow_pair(packet, backend, port_map_dest, flow_map) {
         Ok(flow) => Ok(TcpOutcome::forward(flow)),
         Err(InstallError::ForwardConflict) => match prepare_existing_syn(packet, flow_map) {
-            ExistingSyn::Reuse => existing_flow(packet, &FlowDirection::ToServer, flow_map),
+            ExistingSyn::Reuse => {
+                existing_flow(packet, &FlowDirection::ToServer, flow_map, false)
+            }
             ExistingSyn::Create | ExistingSyn::Drop => Ok(TcpOutcome::DROP),
         },
         Err(InstallError::NoEphemeralPorts) => {

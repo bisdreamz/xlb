@@ -272,6 +272,35 @@ const chartUnit = computed(
                 <dd>{{ duration(backend.timeInPoolSeconds) }}</dd>
               </div>
               <div>
+                <dt>
+                  Time healthy
+                  <HelpTip
+                    explanation="Continuous time this backend has been accepting new connections. Resets to 0 on every readiness failure."
+                  />
+                </dt>
+                <dd>{{ duration(backend.timeHealthySeconds ?? null) }}</dd>
+              </div>
+              <div>
+                <dt>Readiness drops</dt>
+                <dd>
+                  {{
+                    backend.readinessFailures === null || backend.readinessFailures === undefined
+                      ? '—'
+                      : integer.format(backend.readinessFailures)
+                  }}
+                </dd>
+              </div>
+              <div>
+                <dt>NAT port usage</dt>
+                <dd>
+                  {{
+                    backend.natPortPercent === null || backend.natPortPercent === undefined
+                      ? '—'
+                      : `${backend.natPortPercent.toFixed(1)}%`
+                  }}
+                </dd>
+              </div>
+              <div>
                 <dt>Opened connections</dt>
                 <dd>{{ integer.format(backend.openedTotal) }}</dd>
               </div>

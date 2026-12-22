@@ -11,6 +11,36 @@ use xlb_common::consts;
 static DATAPLANE_ERRORS: PerCpuArray<u64> =
     PerCpuArray::with_max_entries(consts::DATAPLANE_ERROR_BUCKETS, 0);
 
+/// Per-CPU log2 microsecond histogram of passive backend TCP handshake latency (`SYN` -> `SYN-ACK`).
+#[map(name = "HANDSHAKE_LATENCY_HIST")]
+static HANDSHAKE_LATENCY_HIST: PerCpuArray<u64> =
+    PerCpuArray::with_max_entries(consts::HANDSHAKE_HIST_BUCKETS, 0);
+
+/// Map a nanosecond handshake duration into a log2 microsecond bucket `0..HANDSHAKE_HIST_BUCKETS`.
+#[inline(always)]
+pub const fn handshake_bucket_for_ns(rtt_ns: u64) -> u32 {
+    let us = rtt_ns / 1_000;
+    if us < 2 {
+        return 0;
+    }
+    let bucket = 63 - us.leading_zeros();
+    if bucket >= consts::HANDSHAKE_HIST_BUCKETS {
+        consts::HANDSHAKE_HIST_BUCKETS - 1
+    } else {
+        bucket
+    }
+}
+
+#[inline(always)]
+pub fn record_handshake_latency_ns(rtt_ns: u64) {
+    let bucket = handshake_bucket_for_ns(rtt_ns);
+    if let Some(counter) = HANDSHAKE_LATENCY_HIST.get_ptr_mut(bucket) {
+        unsafe {
+            *counter = (*counter).wrapping_add(1);
+        }
+    }
+}
+
 #[inline(always)]
 pub fn record_dataplane_error_bucket(bucket: u32) {
     if let Some(counter) = DATAPLANE_ERRORS.get_ptr_mut(bucket) {
@@ -163,6 +193,18 @@ mod tests {
                 30_000,
                 FlowDirection::ToClient,
             )
+        );
+    }
+
+    #[test]
+    fn handshake_bucket_maps_nanoseconds_to_log2_microseconds() {
+        assert_eq!(super::handshake_bucket_for_ns(0), 0);
+        assert_eq!(super::handshake_bucket_for_ns(1_999), 0);
+        assert_eq!(super::handshake_bucket_for_ns(2_000), 1);
+        assert_eq!(super::handshake_bucket_for_ns(1_000_000), 9);
+        assert_eq!(
+            super::handshake_bucket_for_ns(u64::MAX),
+            xlb_common::consts::HANDSHAKE_HIST_BUCKETS - 1
         );
     }
 }

@@ -128,8 +128,25 @@ pub struct ConnectionStatus {
     pub opened_total: u64,
     pub closed_per_second: f64,
     pub closed_total: u64,
+    pub closed_fin_by_client_per_second: f64,
+    pub closed_fin_by_client_total: u64,
+    pub closed_rst_by_client_per_second: f64,
+    pub closed_rst_by_client_total: u64,
+    pub closed_fin_by_server_per_second: f64,
+    pub closed_fin_by_server_total: u64,
+    pub closed_rst_by_server_per_second: f64,
+    pub closed_rst_by_server_total: u64,
     pub orphaned_per_second: f64,
     pub orphaned_total: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+pub struct HandshakeLatencyStatus {
+    pub p50_ms: Option<f64>,
+    pub p95_ms: Option<f64>,
+    pub p99_ms: Option<f64>,
+    pub samples_per_second: f64,
+    pub samples_total: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
@@ -172,6 +189,8 @@ pub struct BackendStatus {
     pub discovered: bool,
     pub available_for_new_connections: bool,
     pub time_in_pool_seconds: u64,
+    pub time_healthy_seconds: u64,
+    pub readiness_failures: u64,
     pub nat_port_percent: Option<f64>,
     pub connections: ConnectionStatus,
     pub ingress: TrafficStatus,
@@ -214,6 +233,7 @@ pub struct StatusSnapshot {
     pub provider: ProviderStatus,
     pub dataplane: DataplaneStatus,
     pub connections: ConnectionStatus,
+    pub handshake_latency: HandshakeLatencyStatus,
     pub ingress: TrafficStatus,
     pub egress: TrafficStatus,
     pub resources: ResourceStatus,

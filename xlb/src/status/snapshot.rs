@@ -15,9 +15,20 @@ pub const DEFAULT_MAX_SAMPLE_AGE: Duration = Duration::from_secs(30);
 struct CumulativeTotals {
     opened: u64,
     closed: u64,
+    closed_fin_by_client: u64,
+    closed_rst_by_client: u64,
+    closed_fin_by_server: u64,
+    closed_rst_by_server: u64,
     orphaned: u64,
     ingress_bytes: u64,
     egress_bytes: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct BackendHealthTracker {
+    healthy_since: Option<Instant>,
+    was_available: bool,
+    readiness_failures: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -28,6 +39,7 @@ struct Sample {
     flow_map_complete: bool,
     dataplane_errors: DataplaneErrorStatus,
     connections: ConnectionStatus,
+    handshake_latency: HandshakeLatencyStatus,
     ingress: TrafficStatus,
     egress: TrafficStatus,
     resources: ResourceStatus,
@@ -42,6 +54,7 @@ struct StatusInner {
     totals: CumulativeTotals,
     backend_totals: BTreeMap<IpAddr, CumulativeTotals>,
     backend_observed_at: BTreeMap<IpAddr, Instant>,
+    backend_health: BTreeMap<IpAddr, BackendHealthTracker>,
 }
 
 /// Shared, read-mostly operational state consumed by health checks and the
@@ -71,6 +84,7 @@ impl StatusState {
                 totals: CumulativeTotals::default(),
                 backend_totals: BTreeMap::new(),
                 backend_observed_at: BTreeMap::new(),
+                backend_health: BTreeMap::new(),
             }),
         }
     }
@@ -128,6 +142,9 @@ impl StatusState {
             inner
                 .backend_observed_at
                 .retain(|address, _| present_backend_ips.contains(address));
+            inner
+                .backend_health
+                .retain(|address, _| present_backend_ips.contains(address));
         }
         for (backend_ip, aggregate) in &stats.backends {
             add_to_totals(
@@ -157,7 +174,15 @@ impl StatusState {
             sample_seconds,
             &inner.backend_totals,
         );
-        apply_backend_pool_durations(&mut inner.backend_observed_at, &mut backends, sampled_at);
+        {
+            let state = &mut *inner;
+            apply_backend_pool_durations(
+                &mut state.backend_observed_at,
+                &mut state.backend_health,
+                &mut backends,
+                sampled_at,
+            );
+        }
         let discovered_backends = backends.iter().filter(|backend| backend.discovered).count();
         let routable_backend_count = backends
             .iter()
@@ -181,6 +206,19 @@ impl StatusState {
                 other_total: stats.dataplane_error_totals.other,
             },
             connections,
+            handshake_latency: HandshakeLatencyStatus {
+                p50_ms: stats.handshake_latency.p50_ms,
+                p95_ms: stats.handshake_latency.p95_ms,
+                p99_ms: stats.handshake_latency.p99_ms,
+                samples_per_second: if stats.handshake_latency.samples_per_second.is_finite()
+                    && stats.handshake_latency.samples_per_second >= 0.0
+                {
+                    stats.handshake_latency.samples_per_second
+                } else {
+                    0.0
+                },
+                samples_total: stats.handshake_latency.samples_total,
+            },
             ingress,
             egress,
             resources: stats.resource_utilization.into(),
@@ -282,6 +320,10 @@ impl StatusState {
                 .as_ref()
                 .map(|sample| sample.connections.clone())
                 .unwrap_or_default(),
+            handshake_latency: sample
+                .as_ref()
+                .map(|sample| sample.handshake_latency.clone())
+                .unwrap_or_default(),
             ingress: sample
                 .as_ref()
                 .map(|sample| sample.ingress.clone())
@@ -381,6 +423,8 @@ fn backend_statuses(
             discovered: true,
             available_for_new_connections: routable.contains(&host.ip),
             time_in_pool_seconds: 0,
+            time_healthy_seconds: 0,
+            readiness_failures: 0,
             nat_port_percent: stats.flow_map_complete.then_some(0.0),
             connections: ConnectionStatus::default(),
             ingress: TrafficStatus::default(),
@@ -396,6 +440,8 @@ fn backend_statuses(
             discovered: false,
             available_for_new_connections: false,
             time_in_pool_seconds: 0,
+            time_healthy_seconds: 0,
+            readiness_failures: 0,
             nat_port_percent: stats.flow_map_complete.then_some(0.0),
             connections: ConnectionStatus::default(),
             ingress: TrafficStatus::default(),
@@ -426,20 +472,67 @@ fn backend_statuses(
 
 fn apply_backend_pool_durations(
     observed_at: &mut BTreeMap<IpAddr, Instant>,
+    health_map: &mut BTreeMap<IpAddr, BackendHealthTracker>,
     backends: &mut [BackendStatus],
     sampled_at: Instant,
 ) {
+    let present: HashSet<IpAddr> = backends.iter().map(|b| b.address).collect();
+
     for backend in backends {
         let first_observed = observed_at.entry(backend.address).or_insert(sampled_at);
         backend.time_in_pool_seconds = sampled_at
             .saturating_duration_since(*first_observed)
             .as_secs();
+
+        let health = health_map
+            .entry(backend.address)
+            .or_insert_with(|| BackendHealthTracker {
+                healthy_since: backend.available_for_new_connections.then_some(sampled_at),
+                was_available: backend.available_for_new_connections,
+                readiness_failures: 0,
+            });
+
+        if backend.available_for_new_connections {
+            if !health.was_available {
+                health.healthy_since = Some(sampled_at);
+            }
+            health.was_available = true;
+        } else {
+            if health.was_available {
+                health.readiness_failures = health.readiness_failures.saturating_add(1);
+            }
+            health.healthy_since = None;
+            health.was_available = false;
+        }
+
+        backend.time_healthy_seconds = health
+            .healthy_since
+            .map(|since| sampled_at.saturating_duration_since(since).as_secs())
+            .unwrap_or(0);
+        backend.readiness_failures = health.readiness_failures;
+    }
+
+    // `available_for_new_connections` comes strictly from provider discovery, not
+    // `FLOW_MAP`, so any tracked backend absent from `present` is no longer routable
+    // even during an incomplete flow-map scan.
+    for (ip, health) in health_map.iter_mut() {
+        if !present.contains(ip) {
+            if health.was_available {
+                health.readiness_failures = health.readiness_failures.saturating_add(1);
+            }
+            health.healthy_since = None;
+            health.was_available = false;
+        }
     }
 }
 
 fn apply_cumulative_totals(backend: &mut BackendStatus, totals: &CumulativeTotals) {
     backend.connections.opened_total = totals.opened;
     backend.connections.closed_total = totals.closed;
+    backend.connections.closed_fin_by_client_total = totals.closed_fin_by_client;
+    backend.connections.closed_rst_by_client_total = totals.closed_rst_by_client;
+    backend.connections.closed_fin_by_server_total = totals.closed_fin_by_server;
+    backend.connections.closed_rst_by_server_total = totals.closed_rst_by_server;
     backend.connections.orphaned_total = totals.orphaned;
     backend.ingress.bytes_total = totals.ingress_bytes;
     backend.egress.bytes_total = totals.egress_bytes;
@@ -453,6 +546,18 @@ fn add_to_totals(totals: &mut CumulativeTotals, aggregate: &AggregateFlowStats) 
         .closed
         .saturating_add(u64::from(aggregate.to_server.closed_total_conns))
         .saturating_add(u64::from(aggregate.to_client.closed_total_conns));
+    totals.closed_fin_by_client = totals
+        .closed_fin_by_client
+        .saturating_add(u64::from(aggregate.to_server.closed_fin_by_client));
+    totals.closed_rst_by_client = totals
+        .closed_rst_by_client
+        .saturating_add(u64::from(aggregate.to_server.closed_rsts_by_client));
+    totals.closed_fin_by_server = totals
+        .closed_fin_by_server
+        .saturating_add(u64::from(aggregate.to_client.closed_fin_by_server));
+    totals.closed_rst_by_server = totals
+        .closed_rst_by_server
+        .saturating_add(u64::from(aggregate.to_client.closed_rsts_by_server));
     totals.orphaned = totals
         .orphaned
         .saturating_add(u64::from(aggregate.to_server.orphaned_conns));
@@ -478,6 +583,26 @@ fn connection_status(
         opened_total: totals.opened,
         closed_per_second: rate(closed, sample_seconds),
         closed_total: totals.closed,
+        closed_fin_by_client_per_second: rate(
+            u64::from(aggregate.to_server.closed_fin_by_client),
+            sample_seconds,
+        ),
+        closed_fin_by_client_total: totals.closed_fin_by_client,
+        closed_rst_by_client_per_second: rate(
+            u64::from(aggregate.to_server.closed_rsts_by_client),
+            sample_seconds,
+        ),
+        closed_rst_by_client_total: totals.closed_rst_by_client,
+        closed_fin_by_server_per_second: rate(
+            u64::from(aggregate.to_client.closed_fin_by_server),
+            sample_seconds,
+        ),
+        closed_fin_by_server_total: totals.closed_fin_by_server,
+        closed_rst_by_server_per_second: rate(
+            u64::from(aggregate.to_client.closed_rsts_by_server),
+            sample_seconds,
+        ),
+        closed_rst_by_server_total: totals.closed_rst_by_server,
         orphaned_per_second: rate(aggregate.to_server.orphaned_conns.into(), sample_seconds),
         orphaned_total: totals.orphaned,
     }
@@ -487,7 +612,10 @@ fn traffic_status(metrics: &Metrics, sample_seconds: f64, bytes_total: u64) -> T
     TrafficStatus {
         packets_per_second: finite_or_zero(metrics.packets_per_second),
         megabits_per_second: finite_or_zero(metrics.bandwidth_mbps),
-        bytes_per_second: rate(metrics.bytes_transferred, sample_seconds),
+        bytes_per_second: metrics
+            .bytes_per_second
+            .map(finite_or_zero)
+            .unwrap_or_else(|| rate(metrics.bytes_transferred, sample_seconds)),
         bytes_total,
     }
 }

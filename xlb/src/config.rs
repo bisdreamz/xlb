@@ -498,6 +498,38 @@ shutdown_timeout: 15
     }
 
     #[test]
+    fn load_defaults_strategy_to_round_robin_and_accepts_p2c_pps() {
+        let default_cfg =
+            load_test_config("default-strategy", MINIMAL_CONFIG).expect("default config must load");
+        assert_eq!(default_cfg.strategy, Strategy::RoundRobin);
+
+        let yaml = format!(
+            "{MINIMAL_CONFIG}\nstrategy: p2c_pps\nsteering:\n  ewma_alpha: 0.3\n  ramp_duration_secs: 45\n  min_ramp_factor: 0.2\n  pps_floor: 50.0\n"
+        );
+        let cfg = load_test_config("p2c-strategy", &yaml).expect("p2c_pps config must load");
+        assert_eq!(cfg.strategy, Strategy::P2cPps);
+        assert_eq!(cfg.steering.ewma_alpha, 0.3);
+        assert_eq!(cfg.steering.ramp_duration_secs, 45);
+        assert_eq!(cfg.steering.min_ramp_factor, 0.2);
+        assert_eq!(cfg.steering.pps_floor, 50.0);
+    }
+
+    #[test]
+    fn load_rejects_invalid_steering_parameters() {
+        let bad_strategy = format!("{MINIMAL_CONFIG}\nstrategy: magic\n");
+        assert!(load_test_config("bad-strategy", &bad_strategy).is_err());
+
+        let bad_alpha = format!("{MINIMAL_CONFIG}\nsteering:\n  ewma_alpha: 0.0\n");
+        assert!(load_test_config("bad-alpha", &bad_alpha).is_err());
+
+        let bad_ramp = format!("{MINIMAL_CONFIG}\nsteering:\n  min_ramp_factor: 1.5\n");
+        assert!(load_test_config("bad-ramp", &bad_ramp).is_err());
+
+        let bad_floor = format!("{MINIMAL_CONFIG}\nsteering:\n  pps_floor: 0.5\n");
+        assert!(load_test_config("bad-floor", &bad_floor).is_err());
+    }
+
+    #[test]
     fn load_rejects_zero_virtual_nic_capacity() {
         let yaml = format!("{MINIMAL_CONFIG}\nresources:\n  network_capacity_mbps: 0\n");
         let error = load_test_config("zero-network-capacity", &yaml)

@@ -26,7 +26,7 @@ pub struct MaintenanceLoopHandle {
 /// eBPF maps owned and periodically reconciled by the maintenance loop.
 pub struct MaintenanceMaps {
     pub backends: Array<MapData, Backend>,
-    pub backend_count: Array<MapData, u32>,
+    pub backend_state: Array<MapData, u32>,
     pub flows: HashMap<MapData, FlowKeyV4, Flow>,
     pub flow_pair_invariants: PerCpuArray<MapData, u64>,
 }
@@ -73,12 +73,12 @@ pub struct MaintenanceLoop {
     shutdown: OnceLock<Arc<AtomicBool>>,
     /// Provider of backends
     provider: Arc<dyn BackendProvider>,
-    /// Ebpf land backend destination
+    /// Double-buffered eBPF backend table (`2 * MAX_BACKENDS` entries)
     ebpf_backends: Array<MapData, Backend>,
-    /// Number of active backends published in `ebpf_backends[0..count]`
-    ebpf_backend_count: Array<MapData, u32>,
-    /// Previous published backend count so shrinking only clears stale trailing slots
-    prev_backend_count: u32,
+    /// Atomic `(active_bank << 16) | count` published to XDP after writing the inactive bank
+    ebpf_backend_state: Array<MapData, u32>,
+    /// Currently active bank (`0` or `1`) in `ebpf_backends`
+    active_bank: u32,
     /// Control-plane steering policy producing per-backend load scores
     steering: Box<dyn SteeringPolicy>,
     /// Live map of connection flows, see ['Flow']
@@ -123,7 +123,7 @@ impl MaintenanceLoop {
     ) -> Self {
         let MaintenanceMaps {
             backends,
-            backend_count,
+            backend_state,
             flows,
             flow_pair_invariants,
         } = maps;
@@ -131,8 +131,8 @@ impl MaintenanceLoop {
             shutdown: OnceLock::new(),
             provider,
             ebpf_backends: backends,
-            ebpf_backend_count: backend_count,
-            prev_backend_count: 0,
+            ebpf_backend_state: backend_state,
+            active_bank: 0,
             steering,
             ebpf_flows: flows,
             flow_pair_invariants,
@@ -155,9 +155,11 @@ impl MaintenanceLoop {
     }
 
     async fn run(&mut self) {
-        let now_ns = utils::monotonic_now_ns();
         let new_hosts = self.provider.get_backends();
         let mut new_backends = hosts_to_backends_with_routes(&new_hosts).await;
+        // Capture the flow-scan timestamp *after* route resolution so variable
+        // route lookup latency does not distort PPS / bandwidth deltas.
+        let now_ns = utils::monotonic_now_ns();
 
         if new_backends.len() > consts::MAX_BACKENDS as usize {
             warn!(
@@ -210,11 +212,15 @@ impl MaintenanceLoop {
             .resource_sampler
             .sample(stats.flow_map_entries, stats.flow_map_complete);
 
-        // Preserve the pre-existing best-effort flow-stat baseline even when
-        // concurrent map churn makes this iteration incomplete. Completeness
-        // is required for capacity reporting, but not for approximate traffic
-        // counters.
-        self.prev_flow_stats = new_prev_flow_stats;
+        // On a complete scan, replace the baseline so closed flows are pruned.
+        // On a partial scan, merge observed entries while preserving unseen
+        // flows so they do not inject lifetime packet totals as a fake PPS
+        // spike on the next complete scan.
+        if stats.flow_map_complete {
+            self.prev_flow_stats = new_prev_flow_stats;
+        } else {
+            self.prev_flow_stats.extend(new_prev_flow_stats);
+        }
 
         let traffic = SteeringTrafficSnapshot {
             flow_map_complete: stats.flow_map_complete,
@@ -236,28 +242,25 @@ impl MaintenanceLoop {
             backend.effective_load = load;
         }
 
-        // Write active backends first, publish the new count, then clear only
-        // trailing slots left over from a previous larger pool. This prevents
-        // XDP from indexing a cleared slot during scale-down.
+        // Double-buffer backend publication: write the entire inactive bank,
+        // then atomically flip `(bank, count)` in `BACKEND_STATE`. XDP reads
+        // only the active bank, eliminating torn `Backend` reads and scale-down
+        // zeroed-slot races.
+        let next_bank = 1 - self.active_bank;
+        let bank_offset = next_bank * consts::MAX_BACKENDS;
         for (i, backend) in new_backends.iter().enumerate() {
             self.ebpf_backends
-                .set(i as u32, backend, 0)
+                .set(bank_offset + i as u32, backend, 0)
                 .expect("Failed to set backend entry");
         }
 
         let new_count = new_backends.len() as u32;
-        self.ebpf_backend_count
-            .set(0, new_count, 0)
-            .expect("Failed to set backend count");
-
-        let empty_backend = Backend::default();
-        for i in new_count..self.prev_backend_count {
-            self.ebpf_backends
-                .set(i, empty_backend, 0)
-                .expect("Failed to set empty sentinel backend!");
-        }
-        self.prev_backend_count = new_count;
-        trace!("Updated {} backends", new_backends.len());
+        let packed = consts::pack_backend_state(next_bank, new_count);
+        self.ebpf_backend_state
+            .set(0, packed, 0)
+            .expect("Failed to set backend state");
+        self.active_bank = next_bank;
+        trace!("Updated {} backends (bank={})", new_backends.len(), next_bank);
 
         let cleanup = prune_orphaned_or_closed(
             &mut self.ebpf_flows,

@@ -89,9 +89,9 @@ async fn main() -> anyhow::Result<()> {
         .take_map("BACKENDS")
         .ok_or_else(|| anyhow!("Failed to load BACKENDS map"))?
         .try_into()?;
-    let ebpf_backend_count: Array<_, u32> = ebpf
-        .take_map("BACKEND_COUNT")
-        .ok_or_else(|| anyhow!("Failed to load BACKEND_COUNT map"))?
+    let ebpf_backend_state: Array<_, u32> = ebpf
+        .take_map("BACKEND_STATE")
+        .ok_or_else(|| anyhow!("Failed to load BACKEND_STATE map"))?
         .try_into()?;
     let ebpf_flows: HashMap<_, FlowKeyV4, Flow> = ebpf
         .take_map("FLOW_MAP")
@@ -128,7 +128,7 @@ async fn main() -> anyhow::Result<()> {
         provider.clone(),
         MaintenanceMaps {
             backends: ebpf_backends,
-            backend_count: ebpf_backend_count,
+            backend_state: ebpf_backend_state,
             flows: ebpf_flows,
             flow_pair_invariants,
         },

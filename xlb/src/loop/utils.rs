@@ -5,11 +5,22 @@ use std::time::Duration;
 use xlb_common::types::FlowDirection::ToClient;
 use xlb_common::types::{Flow, FlowDirection, FlowKeyV4};
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DataplaneErrorCounts {
+    pub map_insert_failed: u64,
+    pub no_ephemeral_ports: u64,
+    pub no_backends: u64,
+    pub other: u64,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct AggregateFlowStats {
     pub(crate) client_set: HashSet<u128>,
     pub to_server: Metrics,
     pub to_client: Metrics,
+    /// Worst-case occupied NAT ephemeral ports across mapped destination ports on this backend
+    /// (includes `TIME_WAIT` entries since they still hold an ephemeral port).
+    pub max_nat_port_conns: u32,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -20,10 +31,14 @@ pub struct LbFlowStats {
     pub available_backends: u32,
     /// Number of directional entries currently occupying the flow map.
     pub flow_map_entries: u64,
+    /// Worst-case occupied NAT ephemeral ports on any single `(backend, port)` pair.
+    pub max_nat_port_conns: u32,
     /// False when Aya could not produce a complete flow-map iteration.
     pub flow_map_complete: bool,
-    /// CPU, network, flow-map, and combined resource pressure.
+    /// CPU, network, flow-map, NAT-port, and combined resource pressure.
     pub resource_utilization: ResourceUtilization,
+    /// Cumulative dataplane error totals sampled from `DATAPLANE_ERRORS`.
+    pub dataplane_error_totals: DataplaneErrorCounts,
     /// Elapsed time represented by interval counters and byte deltas.
     pub sample_duration_seconds: f64,
 }
@@ -83,6 +98,7 @@ pub fn aggregate_flow_stats(
     now_ns: u64,
 ) -> (LbFlowStats, HashMap<FlowKeyV4, (u64, u64)>) {
     let mut backends_map: HashMap<u128, AggregateFlowStats> = HashMap::new();
+    let mut nat_ports_by_backend_port: HashMap<(u128, u16), u32> = HashMap::new();
     let mut totals = AggregateFlowStats::default();
     let mut new_prev_flow_stats = HashMap::new();
     let mut flow_map_entries = 0u64;
@@ -116,6 +132,14 @@ pub fn aggregate_flow_stats(
         };
 
         if flow.direction == ToClient {
+            // Every `ToClient` entry in `FLOW_MAP` (including TIME_WAIT) holds one
+            // NAT ephemeral port on `(backend_ip, backend_port)` where `key.src_port`
+            // is the backend's destination port.
+            let port_count = nat_ports_by_backend_port
+                .entry((flow.backend_ip, key.src_port()))
+                .or_insert(0);
+            *port_count = port_count.saturating_add(1);
+
             add_flow_stats(&flow, &mut totals.to_client, observation);
             add_flow_stats(&flow, &mut backend.to_client, observation);
 
@@ -157,14 +181,24 @@ pub fn aggregate_flow_stats(
         backend.to_client.active_clients = backend.client_set.len() as u32;
     }
 
+    let mut max_nat_port_conns = 0u32;
+    for ((backend_ip, _port), count) in nat_ports_by_backend_port {
+        if let Some(backend) = backends_map.get_mut(&backend_ip) {
+            backend.max_nat_port_conns = backend.max_nat_port_conns.max(count);
+        }
+        max_nat_port_conns = max_nat_port_conns.max(count);
+    }
+
     (
         LbFlowStats {
             totals,
             backends: backends_map,
             available_backends: 0,
             flow_map_entries,
+            max_nat_port_conns,
             flow_map_complete: true,
             resource_utilization: ResourceUtilization::default(),
+            dataplane_error_totals: DataplaneErrorCounts::default(),
             sample_duration_seconds: delta_secs,
         },
         new_prev_flow_stats,

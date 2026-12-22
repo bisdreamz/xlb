@@ -2,17 +2,18 @@ use crate::r#loop::utils::{LbFlowStats, format_ip};
 use anyhow::Result;
 use opentelemetry::KeyValue;
 use opentelemetry::metrics::{Counter, Gauge, Meter};
-use std::sync::OnceLock;
+use xlb_common::consts;
 
 struct IngressMetrics {
     bandwidth_mbps: Gauge<f64>,
     packets_per_second: Gauge<f64>,
     flows_active: Gauge<u64>,
+    nat_port_utilization: Gauge<f64>,
     closures: Counter<u64>,
     bytes_transferred: Counter<u64>,
 }
 
-static METRICS: OnceLock<IngressMetrics> = OnceLock::new();
+static METRICS: std::sync::OnceLock<IngressMetrics> = std::sync::OnceLock::new();
 
 /// Initialize ingress (ToServer) metrics instruments
 pub fn init(meter: &Meter) -> Result<()> {
@@ -30,6 +31,14 @@ pub fn init(meter: &Meter) -> Result<()> {
         flows_active: meter
             .u64_gauge("xlb.ingress.flows.active")
             .with_description("Active ingress flows per backend")
+            .build(),
+
+        nat_port_utilization: meter
+            .f64_gauge("xlb.backend.nat_port.utilization")
+            .with_description(
+                "Worst-case NAT ephemeral port occupancy on this backend as a percentage of range",
+            )
+            .with_unit("%")
             .build(),
 
         closures: meter
@@ -72,6 +81,13 @@ pub fn log_ingress(stats: &LbFlowStats) {
             backend_stats.to_server.active_conns as u64,
             &[KeyValue::new("backend", backend_str.clone())],
         );
+
+        let port_pct = (f64::from(backend_stats.max_nat_port_conns)
+            / f64::from(consts::EPHEMERAL_PORT_COUNT)
+            * 100.0)
+            .clamp(0.0, 100.0);
+        m.nat_port_utilization
+            .record(port_pct, &[KeyValue::new("backend", backend_str.clone())]);
 
         m.closures.add(
             backend_stats.to_server.closed_fin_by_client as u64,

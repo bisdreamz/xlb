@@ -12,7 +12,7 @@ use crate::handler::{PacketEvent, PacketHandler};
 use crate::net::packet::Packet;
 use aya_ebpf::helpers::bpf_redirect;
 use aya_ebpf::macros::map;
-use aya_ebpf::maps::{Array, HashMap};
+use aya_ebpf::maps::{Array, HashMap, PerCpuArray};
 use aya_ebpf::{bindings::xdp_action, macros::xdp, programs::XdpContext};
 use aya_log_ebpf::warn;
 #[cfg(feature = "verbose-logs")]
@@ -36,6 +36,26 @@ static mut FLOW_MAP: HashMap<FlowKeyV4, Flow> =
 
 #[map(name = "SHUTDOWN")]
 static SHUTDOWN: Array<u8> = Array::with_max_entries(1, 0);
+
+/// Per-CPU dataplane drop/error counters indexed by `consts::DATAPLANE_ERR_*`.
+#[map(name = "DATAPLANE_ERRORS")]
+static DATAPLANE_ERRORS: PerCpuArray<u64> =
+    PerCpuArray::with_max_entries(consts::DATAPLANE_ERROR_BUCKETS, 0);
+
+#[inline(always)]
+fn record_dataplane_error(err: &XlbErr) {
+    let bucket = match err {
+        XlbErr::ErrMapInsertFailed => consts::DATAPLANE_ERR_MAP_INSERT_FAILED,
+        XlbErr::ErrNoEphemeralPorts => consts::DATAPLANE_ERR_NO_EPHEMERAL_PORTS,
+        XlbErr::ErrNoBackends => consts::DATAPLANE_ERR_NO_BACKENDS,
+        _ => consts::DATAPLANE_ERR_OTHER,
+    };
+    if let Some(counter) = DATAPLANE_ERRORS.get_ptr_mut(bucket) {
+        unsafe {
+            *counter = (*counter).wrapping_add(1);
+        }
+    }
+}
 
 #[xdp]
 pub fn xlb(ctx: XdpContext) -> u32 {
@@ -102,6 +122,7 @@ pub fn xlb(ctx: XdpContext) -> u32 {
                 xdp_action::XDP_DROP
             }
             Err(xlb_err) => {
+                record_dataplane_error(&xlb_err);
                 let err_str: &'static str = xlb_err.into();
                 packet_log_warn!(packet, "Failed to handle packet: {}", err_str);
 

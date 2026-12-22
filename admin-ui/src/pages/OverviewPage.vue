@@ -190,7 +190,7 @@ const draining = computed(() =>
       :detail="
         snapshot.resources.overall_percent === null
           ? missingCapacityLabel
-          : 'Highest CPU, network, or flow-map signal'
+          : 'Highest CPU, network, flow-map, or NAT-port signal'
       "
       tone="lime"
       :bar="percent(snapshot.resources.overall_percent) ?? undefined"
@@ -267,6 +267,12 @@ const draining = computed(() =>
           <span
             ><b>Flow map</b><small>{{ percentLabel(snapshot.resources.flow_map_percent) }}</small></span
           ><i><em :style="{ width: barWidth(snapshot.resources.flow_map_percent) }"></em></i>
+        </div>
+        <div>
+          <span
+            ><b>NAT ports</b
+            ><small>{{ percentLabel(snapshot.resources.nat_port_percent ?? null) }}</small></span
+          ><i><em :style="{ width: barWidth(snapshot.resources.nat_port_percent ?? null) }"></em></i>
         </div>
       </div>
       <div class="resource-note">

@@ -210,7 +210,13 @@ impl StatusState {
                 p50_ms: stats.handshake_latency.p50_ms,
                 p95_ms: stats.handshake_latency.p95_ms,
                 p99_ms: stats.handshake_latency.p99_ms,
-                samples_per_second: rate(stats.handshake_latency.samples, sample_seconds),
+                samples_per_second: if stats.handshake_latency.samples_per_second.is_finite()
+                    && stats.handshake_latency.samples_per_second >= 0.0
+                {
+                    stats.handshake_latency.samples_per_second
+                } else {
+                    0.0
+                },
                 samples_total: stats.handshake_latency.samples_total,
             },
             ingress,

@@ -185,12 +185,14 @@ impl PpsSteeringPolicy {
 
     fn score_for(&self, entry: &BackendLoadState, now: Instant) -> u64 {
         let ramp = self.ramp_factor(entry.first_seen, now);
-        let base = if entry.ewma_pps.is_finite() && entry.ewma_pps >= 0.0 {
-            entry.ewma_pps.max(self.config.pps_floor)
+        let ewma = if entry.ewma_pps.is_finite() && entry.ewma_pps >= 0.0 {
+            entry.ewma_pps
         } else {
-            self.config.pps_floor
+            0.0
         };
-        let effective = (base / ramp) * LOAD_SCALE;
+        // Apply `pps_floor` *after* ramp scaling so low-traffic backends below
+        // `pps_floor` do not starve new pods during their slow-start window.
+        let effective = (ewma / ramp).max(self.config.pps_floor) * LOAD_SCALE;
         if effective.is_finite() && effective >= 0.0 {
             effective.min(u64::MAX as f64).round() as u64
         } else {
@@ -216,13 +218,12 @@ impl SteeringPolicy for PpsSteeringPolicy {
         self.state.retain(|ip, _| active_ips.contains(ip));
 
         // Seed newly discovered backends to `fleet_mean_ewma * min_ramp_factor`
-        // so that at `t = 0`, `ewma / ramp_factor == fleet_mean_ewma` (smooth
-        // entry without either slamming the new pod or starving it for 7s).
+        // so that at `t = 0`, `(ewma / ramp_factor).max(floor) == fleet_mean_ewma.max(floor)`.
         let fleet_mean = self.fleet_mean_ewma();
         let initial_ewma = if self.config.ramp_duration_secs == 0 {
             fleet_mean
         } else {
-            (fleet_mean * self.config.min_ramp_factor).max(self.config.pps_floor)
+            fleet_mean * self.config.min_ramp_factor
         };
 
         let dt_secs = self

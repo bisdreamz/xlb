@@ -95,6 +95,8 @@ pub struct MaintenanceLoop {
     handshake_latency_hist: PerCpuArray<MapData, u64>,
     /// Last cumulative bucket counts for `handshake_latency_hist`.
     last_handshake_hist: [u64; consts::HANDSHAKE_HIST_BUCKETS as usize],
+    /// Monotonic timestamp of the last complete `handshake_latency_hist` sample.
+    last_handshake_hist_ns: u64,
     /// If a flow is active longer than this TTL it is considered
     /// to be an orpaned connection (closed w/o fin or rst)
     orphan_ttl: Duration,
@@ -108,10 +110,11 @@ pub struct MaintenanceLoop {
     last_run_ns: u64,
     /// Last cumulative dataplane invariant count used to emit metric deltas.
     last_flow_pair_invariants: u64,
-    /// Per-flow tracking for delta calculations: flow_key -> (bytes, packets)
-    /// Prevents underflow when flows are deleted and avoids improper
-    /// reported bandwidth dips during connection closures
-    prev_flow_stats: std::collections::HashMap<FlowKeyV4, (u64, u64)>,
+    /// Per-flow tracking for delta calculations: flow_key -> (bytes, packets, observed_at_ns)
+    /// Prevents underflow when flows are deleted, avoids improper bandwidth dips
+    /// during connection closures, and computes exact per-flow elapsed time across
+    /// partial scans.
+    prev_flow_stats: std::collections::HashMap<FlowKeyV4, (u64, u64, u64)>,
     /// Samples the bounded resources used by this XLB instance.
     resource_sampler: ResourceSampler,
     /// Suppresses repeated warnings while flow-map iteration remains incomplete.
@@ -153,6 +156,7 @@ impl MaintenanceLoop {
             last_dataplane_errors: DataplaneErrorCounts::default(),
             handshake_latency_hist,
             last_handshake_hist: [0u64; consts::HANDSHAKE_HIST_BUCKETS as usize],
+            last_handshake_hist_ns: 0,
             orphan_ttl,
             tcp_time_wait_ttl,
             last_run_ns: 0,
@@ -336,9 +340,22 @@ impl MaintenanceLoop {
         }
 
         let sampled_hist = read_handshake_histogram(&self.handshake_latency_hist);
-        let (next_hist, hist_summary) =
-            merge_handshake_histogram(&self.last_handshake_hist, &sampled_hist);
+        let hist_elapsed_ns = if self.last_handshake_hist_ns > 0 {
+            now_ns.saturating_sub(self.last_handshake_hist_ns)
+        } else {
+            now_ns.saturating_sub(self.last_run_ns)
+        };
+        let hist_elapsed_secs = if hist_elapsed_ns > 0 {
+            hist_elapsed_ns as f64 / 1_000_000_000.0
+        } else {
+            1.0
+        };
+        let (next_hist, hist_complete, hist_summary) =
+            merge_handshake_histogram(&self.last_handshake_hist, &sampled_hist, hist_elapsed_secs);
         self.last_handshake_hist = next_hist;
+        if hist_complete {
+            self.last_handshake_hist_ns = now_ns;
+        }
         stats.handshake_latency = hist_summary;
 
         apply_orphan_cleanup_stats(&mut stats, &cleanup);
@@ -507,8 +524,10 @@ fn histogram_quantile_ms(
 fn merge_handshake_histogram(
     prev: &[u64; consts::HANDSHAKE_HIST_BUCKETS as usize],
     sampled: &[Option<u64>; consts::HANDSHAKE_HIST_BUCKETS as usize],
+    elapsed_secs: f64,
 ) -> (
     [u64; consts::HANDSHAKE_HIST_BUCKETS as usize],
+    bool,
     HandshakeLatencySummary,
 ) {
     // Require a complete read of all buckets before advancing the baseline or
@@ -518,11 +537,13 @@ fn merge_handshake_histogram(
         let total_samples = prev.iter().fold(0u64, |sum, c| sum.saturating_add(*c));
         return (
             *prev,
+            false,
             HandshakeLatencySummary {
                 p50_ms: None,
                 p95_ms: None,
                 p99_ms: None,
                 samples: 0,
+                samples_per_second: 0.0,
                 samples_total: total_samples,
             },
         );
@@ -542,14 +563,20 @@ fn merge_handshake_histogram(
         total_samples = total_samples.saturating_add(next[i]);
     }
 
+    let denom = if elapsed_secs.is_finite() && elapsed_secs > 0.0 {
+        elapsed_secs
+    } else {
+        1.0
+    };
     let summary = HandshakeLatencySummary {
         p50_ms: histogram_quantile_ms(&deltas, interval_samples, 0.50),
         p95_ms: histogram_quantile_ms(&deltas, interval_samples, 0.95),
         p99_ms: histogram_quantile_ms(&deltas, interval_samples, 0.99),
         samples: interval_samples,
+        samples_per_second: interval_samples as f64 / denom,
         samples_total: total_samples,
     };
-    (next, summary)
+    (next, true, summary)
 }
 
 fn apply_orphan_cleanup_stats(stats: &mut LbFlowStats, cleanup: &CleanupSummary) {
@@ -738,7 +765,8 @@ mod tests {
         let mut partial = [Some(0u64); consts::HANDSHAKE_HIST_BUCKETS as usize];
         partial[9] = Some(50);
         partial[12] = None; // transient read error suppresses quantiles and holds baseline
-        let (held, partial_summary) = merge_handshake_histogram(&prev, &partial);
+        let (held, partial_ok, partial_summary) = merge_handshake_histogram(&prev, &partial, 1.0);
+        assert!(!partial_ok);
         assert_eq!(held, prev);
         assert_eq!(partial_summary.p50_ms, None);
         assert_eq!(partial_summary.samples, 0);
@@ -748,8 +776,10 @@ mod tests {
         complete[10] = Some(45); // [1024us, 2048us) -> midpoint 1.536ms
         complete[11] = Some(5); // [2048us, 4096us) -> midpoint 3.072ms
 
-        let (next, summary) = merge_handshake_histogram(&held, &complete);
+        let (next, ok, summary) = merge_handshake_histogram(&held, &complete, 2.0);
+        assert!(ok);
         assert_eq!(summary.samples, 100);
+        assert_eq!(summary.samples_per_second, 50.0);
         assert_eq!(summary.samples_total, 100);
         assert_eq!(summary.p50_ms, Some(0.768));
         assert_eq!(summary.p95_ms, Some(1.536));

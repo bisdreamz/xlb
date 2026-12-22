@@ -11,6 +11,7 @@ pub struct HandshakeLatencySummary {
     pub p95_ms: Option<f64>,
     pub p99_ms: Option<f64>,
     pub samples: u64,
+    pub samples_per_second: f64,
     pub samples_total: u64,
 }
 
@@ -104,12 +105,12 @@ fn add_flow_stats(flow: &Flow, metrics: &mut Metrics, observation: FlowObservati
 pub fn aggregate_flow_stats(
     event_ns: u64,
     flows: impl Iterator<Item = (FlowKeyV4, Flow)>,
-    prev_flow_stats: &HashMap<FlowKeyV4, (u64, u64)>,
+    prev_flow_stats: &HashMap<FlowKeyV4, (u64, u64, u64)>,
     orphan_ttl: &Duration,
     now_ns: u64,
-) -> (LbFlowStats, HashMap<FlowKeyV4, (u64, u64)>) {
+) -> (LbFlowStats, HashMap<FlowKeyV4, (u64, u64, u64)>) {
     let mut backends_map: HashMap<u128, AggregateFlowStats> = HashMap::new();
-    let mut nat_ports_by_backend_port: HashMap<(u128, u16), u32> = HashMap::new();
+    let mut nat_ports_by_backend_port: HashMap<(u128, u32, u16), u32> = HashMap::new();
     let mut totals = AggregateFlowStats::default();
     let mut new_prev_flow_stats = HashMap::new();
     let mut flow_map_entries = 0u64;
@@ -122,12 +123,27 @@ pub fn aggregate_flow_stats(
     };
 
     for (key, flow) in flows {
+        // Linux `BPF_MAP_GET_NEXT_KEY` can restart from the first key if the
+        // preceding key is concurrently deleted. Deduplicate keys within a scan
+        // so restarted iterations never double-count flows, PPS, or NAT ports.
+        if new_prev_flow_stats.contains_key(&key) {
+            continue;
+        }
         flow_map_entries = flow_map_entries.saturating_add(1);
-        let (prev_bytes, prev_packets) = prev_flow_stats.get(&key).copied().unwrap_or((0, 0));
+        let (prev_bytes, prev_packets, prev_ns) = prev_flow_stats
+            .get(&key)
+            .copied()
+            .unwrap_or((0, 0, event_ns));
         let delta_bytes = flow.bytes_transfer.saturating_sub(prev_bytes);
         let delta_packets = flow.packets_transfer.saturating_sub(prev_packets);
+        let flow_delta_ns = now_ns.saturating_sub(prev_ns);
+        let flow_delta_secs = if flow_delta_ns > 0 {
+            flow_delta_ns as f64 / 1_000_000_000.0
+        } else {
+            delta_secs
+        };
 
-        new_prev_flow_stats.insert(key, (flow.bytes_transfer, flow.packets_transfer));
+        new_prev_flow_stats.insert(key, (flow.bytes_transfer, flow.packets_transfer, now_ns));
 
         let backend = backends_map.entry(flow.backend_ip).or_default();
 
@@ -144,18 +160,18 @@ pub fn aggregate_flow_stats(
 
         if flow.direction == ToClient {
             // Every `ToClient` entry in `FLOW_MAP` (including TIME_WAIT) holds one
-            // NAT ephemeral port on `(backend_ip, backend_port)` where `key.src_port`
-            // is the backend's destination port.
+            // NAT ephemeral port on `(backend_ip, xlb_src_ip, backend_port)` where
+            // `key.dst_ip()` is `xlb_src_ip` and `key.src_port()` is `backend_port`.
             let port_count = nat_ports_by_backend_port
-                .entry((flow.backend_ip, key.src_port()))
+                .entry((flow.backend_ip, key.dst_ip(), key.src_port()))
                 .or_insert(0);
             *port_count = port_count.saturating_add(1);
 
             add_flow_stats(&flow, &mut totals.to_client, observation);
             add_flow_stats(&flow, &mut backend.to_client, observation);
 
-            let mbps = (delta_bytes as f64 * 8.0) / delta_secs / 1_000_000.0;
-            let pps = delta_packets as f64 / delta_secs;
+            let mbps = (delta_bytes as f64 * 8.0) / flow_delta_secs / 1_000_000.0;
+            let pps = delta_packets as f64 / flow_delta_secs;
             totals.to_client.bandwidth_mbps += mbps;
             totals.to_client.packets_per_second += pps;
             totals.to_client.bytes_transferred += delta_bytes;
@@ -169,8 +185,8 @@ pub fn aggregate_flow_stats(
         add_flow_stats(&flow, &mut totals.to_server, observation);
         add_flow_stats(&flow, &mut backend.to_server, observation);
 
-        let mbps = (delta_bytes as f64 * 8.0) / delta_secs / 1_000_000.0;
-        let pps = delta_packets as f64 / delta_secs;
+        let mbps = (delta_bytes as f64 * 8.0) / flow_delta_secs / 1_000_000.0;
+        let pps = delta_packets as f64 / flow_delta_secs;
         totals.to_server.bandwidth_mbps += mbps;
         totals.to_server.packets_per_second += pps;
         totals.to_server.bytes_transferred += delta_bytes;
@@ -193,7 +209,7 @@ pub fn aggregate_flow_stats(
     }
 
     let mut max_nat_port_conns = 0u32;
-    for ((backend_ip, _port), count) in nat_ports_by_backend_port {
+    for ((backend_ip, _xlb_src_ip, _port), count) in nat_ports_by_backend_port {
         if let Some(backend) = backends_map.get_mut(&backend_ip) {
             backend.max_nat_port_conns = backend.max_nat_port_conns.max(count);
         }

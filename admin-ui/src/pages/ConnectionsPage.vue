@@ -23,6 +23,10 @@ const connectionSeries = computed(() => [
   { name: 'Closed', color: '#167452', values: tail(status.history.closedKps) },
 ])
 
+const hasCloseBreakdown = computed(
+  () => status.snapshot.value.connections.closed_fin_by_client_per_second !== undefined,
+)
+
 const handshakeLatency = computed(() => status.snapshot.value.handshake_latency)
 const hasHandshakeData = computed(() => (handshakeLatency.value?.samples_total ?? 0) > 0)
 const formatMs = (v: number | null | undefined) => {
@@ -117,14 +121,16 @@ const handshakeSeries = computed(() => [
         </button>
         <button
           type="button"
-          :class="{ active: lifecycleView === 'close' }"
-          @click="lifecycleView = 'close'"
+          :disabled="!hasCloseBreakdown"
+          :title="hasCloseBreakdown ? undefined : 'Close breakdown unavailable from this status payload'"
+          :class="{ active: lifecycleView === 'close' && hasCloseBreakdown }"
+          @click="hasCloseBreakdown && (lifecycleView = 'close')"
         >
-          Close breakdown
+          Close breakdown <span v-if="!hasCloseBreakdown">Unavailable</span>
         </button>
       </div>
       <UPlotChart
-        v-if="lifecycleView === 'volume'"
+        v-if="lifecycleView === 'volume' || !hasCloseBreakdown"
         :series="connectionSeries"
         unit="k/s"
         :range-label="rangeLabel"

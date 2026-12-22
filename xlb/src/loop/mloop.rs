@@ -1,7 +1,7 @@
 use crate::r#loop::cleanup::{CleanupSummary, prune_orphaned_or_closed};
 use crate::r#loop::metrics::Metrics;
 use crate::r#loop::utils;
-use crate::r#loop::utils::{DataplaneErrorCounts, LbFlowStats};
+use crate::r#loop::utils::{DataplaneErrorCounts, HandshakeLatencySummary, LbFlowStats};
 use crate::metrics;
 use crate::provider::{BackendProvider, hosts_to_backends_with_routes};
 use crate::status::StatusState;
@@ -30,6 +30,7 @@ pub struct MaintenanceMaps {
     pub flows: HashMap<MapData, FlowKeyV4, Flow>,
     pub flow_pair_invariants: PerCpuArray<MapData, u64>,
     pub dataplane_errors: PerCpuArray<MapData, u64>,
+    pub handshake_latency_hist: PerCpuArray<MapData, u64>,
 }
 
 impl MaintenanceLoopHandle {
@@ -90,6 +91,10 @@ pub struct MaintenanceLoop {
     dataplane_errors: PerCpuArray<MapData, u64>,
     /// Last cumulative dataplane error totals used to emit metric deltas.
     last_dataplane_errors: DataplaneErrorCounts,
+    /// Per-CPU log2 microsecond histogram of passive backend TCP handshake latency.
+    handshake_latency_hist: PerCpuArray<MapData, u64>,
+    /// Last cumulative bucket counts for `handshake_latency_hist`.
+    last_handshake_hist: [u64; consts::HANDSHAKE_HIST_BUCKETS as usize],
     /// If a flow is active longer than this TTL it is considered
     /// to be an orpaned connection (closed w/o fin or rst)
     orphan_ttl: Duration,
@@ -133,6 +138,7 @@ impl MaintenanceLoop {
             flows,
             flow_pair_invariants,
             dataplane_errors,
+            handshake_latency_hist,
         } = maps;
         Self {
             shutdown: OnceLock::new(),
@@ -145,6 +151,8 @@ impl MaintenanceLoop {
             flow_pair_invariants,
             dataplane_errors,
             last_dataplane_errors: DataplaneErrorCounts::default(),
+            handshake_latency_hist,
+            last_handshake_hist: [0u64; consts::HANDSHAKE_HIST_BUCKETS as usize],
             orphan_ttl,
             tcp_time_wait_ttl,
             last_run_ns: 0,
@@ -327,6 +335,12 @@ impl MaintenanceLoop {
             );
         }
 
+        let sampled_hist = read_handshake_histogram(&self.handshake_latency_hist);
+        let (next_hist, hist_summary) =
+            merge_handshake_histogram(&self.last_handshake_hist, &sampled_hist);
+        self.last_handshake_hist = next_hist;
+        stats.handshake_latency = hist_summary;
+
         apply_orphan_cleanup_stats(&mut stats, &cleanup);
 
         // Readiness describes the backend set actually committed to the BPF
@@ -437,6 +451,89 @@ fn merge_dataplane_errors(
             other: d_other,
         },
     )
+}
+
+fn read_handshake_histogram(
+    map: &PerCpuArray<MapData, u64>,
+) -> [Option<u64>; consts::HANDSHAKE_HIST_BUCKETS as usize] {
+    let mut out = [None; consts::HANDSHAKE_HIST_BUCKETS as usize];
+    for (bucket, slot) in out.iter_mut().enumerate() {
+        match map.get(&(bucket as u32), 0) {
+            Ok(values) => {
+                *slot = Some(
+                    values
+                        .iter()
+                        .fold(0u64, |sum, count| sum.saturating_add(*count)),
+                );
+            }
+            Err(err) => {
+                warn!("Failed to read handshake histogram bucket {bucket}: {err}");
+            }
+        }
+    }
+    out
+}
+
+/// Convert a log2 microsecond bucket index into its midpoint in milliseconds.
+/// Bucket `0` is `[0, 2µs)`, bucket `k >= 1` is `[2^k µs, 2^(k+1) µs)`.
+fn handshake_bucket_midpoint_ms(bucket: usize) -> f64 {
+    if bucket == 0 {
+        return 0.001; // 1 µs
+    }
+    let low_us = (1u64 << bucket) as f64;
+    let high_us = (1u64 << (bucket + 1)) as f64;
+    ((low_us + high_us) * 0.5) / 1_000.0
+}
+
+fn histogram_quantile_ms(
+    deltas: &[u64; consts::HANDSHAKE_HIST_BUCKETS as usize],
+    total: u64,
+    q: f64,
+) -> Option<f64> {
+    if total == 0 {
+        return None;
+    }
+    let target = ((total as f64) * q).ceil().max(1.0) as u64;
+    let mut running = 0u64;
+    for (bucket, &count) in deltas.iter().enumerate() {
+        running = running.saturating_add(count);
+        if running >= target {
+            return Some(handshake_bucket_midpoint_ms(bucket));
+        }
+    }
+    Some(handshake_bucket_midpoint_ms(deltas.len() - 1))
+}
+
+fn merge_handshake_histogram(
+    prev: &[u64; consts::HANDSHAKE_HIST_BUCKETS as usize],
+    sampled: &[Option<u64>; consts::HANDSHAKE_HIST_BUCKETS as usize],
+) -> (
+    [u64; consts::HANDSHAKE_HIST_BUCKETS as usize],
+    HandshakeLatencySummary,
+) {
+    let mut next = *prev;
+    let mut deltas = [0u64; consts::HANDSHAKE_HIST_BUCKETS as usize];
+    let mut interval_samples = 0u64;
+    let mut total_samples = 0u64;
+
+    for i in 0..consts::HANDSHAKE_HIST_BUCKETS as usize {
+        if let Some(val) = sampled[i] {
+            let delta = val.saturating_sub(prev[i]);
+            next[i] = val;
+            deltas[i] = delta;
+            interval_samples = interval_samples.saturating_add(delta);
+        }
+        total_samples = total_samples.saturating_add(next[i]);
+    }
+
+    let summary = HandshakeLatencySummary {
+        p50_ms: histogram_quantile_ms(&deltas, interval_samples, 0.50),
+        p95_ms: histogram_quantile_ms(&deltas, interval_samples, 0.95),
+        p99_ms: histogram_quantile_ms(&deltas, interval_samples, 0.99),
+        samples: interval_samples,
+        samples_total: total_samples,
+    };
+    (next, summary)
 }
 
 fn apply_orphan_cleanup_stats(stats: &mut LbFlowStats, cleanup: &CleanupSummary) {
@@ -617,5 +714,23 @@ mod tests {
         assert_eq!(delta.no_backends, 0);
         assert_eq!(totals.other, 1);
         assert_eq!(delta.other, 0);
+    }
+
+    #[test]
+    fn merge_handshake_histogram_computes_quantiles_and_preserves_failed_reads() {
+        let prev = [0u64; consts::HANDSHAKE_HIST_BUCKETS as usize];
+        let mut sampled = [Some(0u64); consts::HANDSHAKE_HIST_BUCKETS as usize];
+        sampled[9] = Some(50); // [512us, 1024us) -> midpoint 0.768ms
+        sampled[10] = Some(45); // [1024us, 2048us) -> midpoint 1.536ms
+        sampled[11] = Some(5); // [2048us, 4096us) -> midpoint 3.072ms
+        sampled[12] = None; // transient read error should retain prev=0
+
+        let (next, summary) = merge_handshake_histogram(&prev, &sampled);
+        assert_eq!(summary.samples, 100);
+        assert_eq!(summary.samples_total, 100);
+        assert_eq!(summary.p50_ms, Some(0.768));
+        assert_eq!(summary.p95_ms, Some(1.536));
+        assert_eq!(summary.p99_ms, Some(3.072));
+        assert_eq!(next[12], 0);
     }
 }

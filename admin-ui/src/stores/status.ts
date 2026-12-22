@@ -23,11 +23,18 @@ const seed = (values: number[]) => (demoMode ? [...values] : [])
 const resourceSeed = (values: number[]): Array<number | null> => seed(values)
 
 const history = reactive({
-  ingressGbps: seed(trafficHistory.ingress),
-  egressGbps: seed(trafficHistory.egress),
+  ingressMbps: seed(trafficHistory.ingress.map((v) => v * 1_000)),
+  egressMbps: seed(trafficHistory.egress.map((v) => v * 1_000)),
   openedKps: seed(connectionHistory.opened),
   closedKps: seed(connectionHistory.closed),
+  clientFinRate: seed([]),
+  clientRstRate: seed([]),
+  backendFinRate: seed([]),
+  backendRstRate: seed([]),
   orphanedRate: seed(connectionHistory.orphaned),
+  handshakeP50Ms: resourceSeed([]),
+  handshakeP95Ms: resourceSeed([]),
+  handshakeP99Ms: resourceSeed([]),
   backendCount: seed(overviewHistory.backends),
   activeConnections: seed(overviewHistory.activeConnections),
   packetMpps: seed(overviewHistory.packetsMpps),
@@ -36,6 +43,7 @@ const history = reactive({
   processCpuPercent: resourceSeed(overviewHistory.resourcePercent.map((value) => Math.max(0, value - 48))),
   networkPercent: resourceSeed(overviewHistory.resourcePercent),
   flowMapPercent: resourceSeed(overviewHistory.resourcePercent.map((value) => Math.max(0, value - 45))),
+  natPortPercent: resourceSeed([]),
 })
 
 let timer: number | undefined
@@ -91,11 +99,18 @@ const appendSample = (status: StatusSnapshot) => {
   if (timestamp !== null && timestamp === lastSampleTimestamp) return
   lastSampleTimestamp = timestamp
 
-  appendNumber(history.ingressGbps, status.ingress.megabits_per_second / 1_000)
-  appendNumber(history.egressGbps, status.egress.megabits_per_second / 1_000)
+  appendNumber(history.ingressMbps, status.ingress.megabits_per_second)
+  appendNumber(history.egressMbps, status.egress.megabits_per_second)
   appendNumber(history.openedKps, status.connections.opened_per_second / 1_000)
   appendNumber(history.closedKps, status.connections.closed_per_second / 1_000)
+  appendNumber(history.clientFinRate, status.connections.closed_fin_by_client_per_second ?? 0)
+  appendNumber(history.clientRstRate, status.connections.closed_rst_by_client_per_second ?? 0)
+  appendNumber(history.backendFinRate, status.connections.closed_fin_by_server_per_second ?? 0)
+  appendNumber(history.backendRstRate, status.connections.closed_rst_by_server_per_second ?? 0)
   appendNumber(history.orphanedRate, status.connections.orphaned_per_second)
+  appendResource(history.handshakeP50Ms, status.handshake_latency?.p50_ms ?? null)
+  appendResource(history.handshakeP95Ms, status.handshake_latency?.p95_ms ?? null)
+  appendResource(history.handshakeP99Ms, status.handshake_latency?.p99_ms ?? null)
   appendNumber(history.backendCount, status.provider.discovered_backends)
   appendNumber(history.activeConnections, status.connections.active)
   appendNumber(
@@ -107,6 +122,7 @@ const appendSample = (status: StatusSnapshot) => {
   appendResource(history.processCpuPercent, status.resources.process_cpu_percent)
   appendResource(history.networkPercent, status.resources.network_percent)
   appendResource(history.flowMapPercent, status.resources.flow_map_percent)
+  appendResource(history.natPortPercent, status.resources.nat_port_percent ?? null)
   appendBackendSamples(status)
 }
 
@@ -125,6 +141,9 @@ const liveBackend = (backend: StatusSnapshot['backends'][number]): Backend => {
     ip: backend.address,
     state: backend.available_for_new_connections ? 'available' : 'draining',
     timeInPoolSeconds: backend.time_in_pool_seconds ?? null,
+    timeHealthySeconds: backend.time_healthy_seconds ?? null,
+    readinessFailures: backend.readiness_failures ?? 0,
+    natPortPercent: backend.nat_port_percent ?? null,
     activeConnections: backend.connections.active,
     activeClients: backend.connections.active_clients,
     newConnectionsPerSecond: backend.connections.opened_per_second,

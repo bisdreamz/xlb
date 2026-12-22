@@ -52,10 +52,32 @@ const uptime = computed(() => {
   return `${days}d ${hours.toString().padStart(2, '0')}h ${minutes.toString().padStart(2, '0')}m`
 })
 
-const trafficSeries = computed(() => [
-  { name: 'Ingress', color: '#ef4b23', values: status.history.ingressGbps, fill: true },
-  { name: 'Egress', color: '#167452', values: status.history.egressGbps },
-])
+const formatBitrate = (mbps: number) => {
+  if (mbps >= 1_000) return `${(mbps / 1_000).toFixed(2)} Gbps`
+  if (mbps >= 100) return `${mbps.toFixed(0)} Mbps`
+  return `${mbps.toFixed(1)} Mbps`
+}
+
+const trafficUseGbps = computed(() => {
+  const maxVal = Math.max(
+    0,
+    ...status.history.ingressMbps,
+    ...status.history.egressMbps,
+    snapshot.value.ingress.megabits_per_second,
+    snapshot.value.egress.megabits_per_second,
+  )
+  return maxVal >= 1_000
+})
+
+const trafficUnit = computed(() => (trafficUseGbps.value ? ' Gbps' : ' Mbps'))
+
+const trafficSeries = computed(() => {
+  const divisor = trafficUseGbps.value ? 1_000 : 1
+  return [
+    { name: 'Ingress', color: '#ef4b23', values: status.history.ingressMbps.map((v) => v / divisor), fill: true },
+    { name: 'Egress', color: '#167452', values: status.history.egressMbps.map((v) => v / divisor) },
+  ]
+})
 
 const totalTraffic = computed(
   () => snapshot.value.ingress.megabits_per_second + snapshot.value.egress.megabits_per_second,
@@ -148,10 +170,10 @@ const draining = computed(() =>
     <MetricCard
       index="04"
       label="Bidirectional traffic"
-      :value="`${(totalTraffic / 1_000).toFixed(1)} Gbps`"
-      :detail="`${(snapshot.ingress.megabits_per_second / 1_000).toFixed(1)} in / ${(snapshot.egress.megabits_per_second / 1_000).toFixed(1)} out`"
+      :value="formatBitrate(totalTraffic)"
+      :detail="`${formatBitrate(snapshot.ingress.megabits_per_second)} in / ${formatBitrate(snapshot.egress.megabits_per_second)} out`"
       :history="
-        status.history.ingressGbps.map((value, index) => value + (status.history.egressGbps[index] ?? 0))
+        status.history.ingressMbps.map((value, index) => value + (status.history.egressMbps[index] ?? 0))
       "
     />
     <MetricCard
@@ -186,7 +208,7 @@ const draining = computed(() =>
         </div>
         <RouterLink class="panel-link" to="/connections">Connection detail →</RouterLink>
       </header>
-      <UPlotChart :series="trafficSeries" unit=" Gbps" range-label="Browser history" />
+      <UPlotChart :series="trafficSeries" :unit="trafficUnit" range-label="Browser history" />
       <footer class="panel-foot">
         <span
           >Ingress <strong>{{ compact.format(snapshot.ingress.bytes_total) }}B total</strong></span

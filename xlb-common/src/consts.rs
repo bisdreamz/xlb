@@ -15,6 +15,10 @@ pub const DATAPLANE_ERR_NO_BACKENDS: u32 = 2;
 pub const DATAPLANE_ERR_OTHER: u32 = 3;
 pub const DATAPLANE_ERROR_BUCKETS: u32 = 4;
 
+/// Number of log2 microsecond buckets in the per-CPU `HANDSHAKE_LATENCY_HIST` BPF map.
+/// Bucket `0` is `< 2µs`; bucket `k` covers `[2^k µs, 2^(k+1) µs)` up to bucket `23` (`>= 8.39s`).
+pub const HANDSHAKE_HIST_BUCKETS: u32 = 24;
+
 /// Pack `(bank, count)` into a single `u32` published atomically to XDP.
 #[inline(always)]
 pub const fn pack_backend_state(bank: u32, count: u32) -> u32 {

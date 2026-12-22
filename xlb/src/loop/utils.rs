@@ -5,6 +5,15 @@ use std::time::Duration;
 use xlb_common::types::FlowDirection::ToClient;
 use xlb_common::types::{Flow, FlowDirection, FlowKeyV4};
 
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct HandshakeLatencySummary {
+    pub p50_ms: Option<f64>,
+    pub p95_ms: Option<f64>,
+    pub p99_ms: Option<f64>,
+    pub samples: u64,
+    pub samples_total: u64,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DataplaneErrorCounts {
     pub map_insert_failed: u64,
@@ -39,6 +48,8 @@ pub struct LbFlowStats {
     pub resource_utilization: ResourceUtilization,
     /// Cumulative dataplane error totals sampled from `DATAPLANE_ERRORS`.
     pub dataplane_error_totals: DataplaneErrorCounts,
+    /// Passive backend TCP handshake latency percentiles (`SYN` -> `SYN-ACK`).
+    pub handshake_latency: HandshakeLatencySummary,
     /// Elapsed time represented by interval counters and byte deltas.
     pub sample_duration_seconds: f64,
 }
@@ -199,6 +210,7 @@ pub fn aggregate_flow_stats(
             flow_map_complete: true,
             resource_utilization: ResourceUtilization::default(),
             dataplane_error_totals: DataplaneErrorCounts::default(),
+            handshake_latency: HandshakeLatencySummary::default(),
             sample_duration_seconds: delta_secs,
         },
         new_prev_flow_stats,

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import CloseBreakdown from '../components/CloseBreakdown.vue'
 import ComingSoon from '../components/ComingSoon.vue'
 import HelpTip from '../components/HelpTip.vue'
 import MetricCard from '../components/MetricCard.vue'
@@ -8,17 +9,27 @@ import { useStatusStore } from '../stores/status'
 
 const status = useStatusStore()
 const range = ref<'5m' | '15m' | '30m'>('15m')
+const lifecycleView = ref<'volume' | 'close'>('volume')
 const integer = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 })
 
 const rangePoints = computed(() => ({ '5m': 300, '15m': 900, '30m': 1_800 })[range.value])
 const rangeLabel = computed(
   () => ({ '5m': '5 minutes', '15m': '15 minutes', '30m': '30 minutes' })[range.value],
 )
-const tail = (values: readonly number[]) => values.slice(-rangePoints.value)
+const tail = <T,>(values: ReadonlyArray<T>): T[] => values.slice(-rangePoints.value)
 
 const connectionSeries = computed(() => [
   { name: 'Opened', color: '#ef4b23', values: tail(status.history.openedKps) },
   { name: 'Closed', color: '#167452', values: tail(status.history.closedKps) },
+])
+
+const handshakeLatency = computed(() => status.snapshot.value.handshake_latency)
+const hasHandshakeData = computed(() => (handshakeLatency.value?.samples_total ?? 0) > 0)
+const formatMs = (v: number | null | undefined) => (v === null || v === undefined ? '—' : `${v.toFixed(2)} ms`)
+const handshakeSeries = computed(() => [
+  { name: 'p50', color: '#167452', values: tail(status.history.handshakeP50Ms) },
+  { name: 'p95', color: '#ef4b23', values: tail(status.history.handshakeP95Ms) },
+  { name: 'p99', color: '#7b3422', values: tail(status.history.handshakeP99Ms) },
 ])
 </script>
 
@@ -93,12 +104,41 @@ const connectionSeries = computed(() => [
         </div>
       </header>
       <div class="connection-view-tabs" aria-label="Connection graph">
-        <button type="button" class="active">Opened and closed</button>
-        <button type="button" disabled title="Close breakdown coming soon">
-          Close breakdown <span>Coming soon</span>
+        <button
+          type="button"
+          :class="{ active: lifecycleView === 'volume' }"
+          @click="lifecycleView = 'volume'"
+        >
+          Opened and closed
+        </button>
+        <button
+          type="button"
+          :class="{ active: lifecycleView === 'close' }"
+          @click="lifecycleView = 'close'"
+        >
+          Close breakdown
         </button>
       </div>
-      <UPlotChart :series="connectionSeries" unit="k/s" :range-label="rangeLabel" />
+      <UPlotChart
+        v-if="lifecycleView === 'volume'"
+        :series="connectionSeries"
+        unit="k/s"
+        :range-label="rangeLabel"
+      />
+      <CloseBreakdown
+        v-else
+        :client-normal-history="tail(status.history.clientFinRate)"
+        :client-reset-history="tail(status.history.clientRstRate)"
+        :backend-normal-history="tail(status.history.backendFinRate)"
+        :backend-reset-history="tail(status.history.backendRstRate)"
+        :idle-timeout-history="tail(status.history.orphanedRate)"
+        :client-normal-current="status.snapshot.value.connections.closed_fin_by_client_per_second ?? 0"
+        :client-reset-current="status.snapshot.value.connections.closed_rst_by_client_per_second ?? 0"
+        :backend-normal-current="status.snapshot.value.connections.closed_fin_by_server_per_second ?? 0"
+        :backend-reset-current="status.snapshot.value.connections.closed_rst_by_server_per_second ?? 0"
+        :idle-timeout-current="status.snapshot.value.connections.orphaned_per_second"
+        :range-label="rangeLabel"
+      />
     </article>
   </section>
 
@@ -108,13 +148,25 @@ const connectionSeries = computed(() => [
         <div>
           <span class="section-index">02 / Passive backend latency</span>
           <h2>Backend connection response</h2>
-          <p>Time from a client connection attempt reaching XLB until the selected backend responds.</p>
+          <p>Time from a client SYN reaching XLB until the selected backend returns SYN-ACK.</p>
         </div>
-        <span class="planned-badge">Coming soon</span>
+        <span v-if="hasHandshakeData" class="planned-badge">
+          {{ integer.format(handshakeLatency?.samples_per_second ?? 0) }}/s sampled
+        </span>
       </header>
+      <template v-if="hasHandshakeData">
+        <dl class="detail-list" style="margin-bottom: 1rem">
+          <div><dt>p50</dt><dd>{{ formatMs(handshakeLatency?.p50_ms) }}</dd></div>
+          <div><dt>p95</dt><dd>{{ formatMs(handshakeLatency?.p95_ms) }}</dd></div>
+          <div><dt>p99</dt><dd>{{ formatMs(handshakeLatency?.p99_ms) }}</dd></div>
+          <div><dt>Total samples</dt><dd>{{ integer.format(handshakeLatency?.samples_total ?? 0) }}</dd></div>
+        </dl>
+        <UPlotChart :series="handshakeSeries" unit=" ms" :range-label="rangeLabel" />
+      </template>
       <ComingSoon
-        title="Passive backend latency is not collected yet"
-        description="This panel will activate after the reviewed dataplane timing metric and status API extension land. No latency values are estimated or simulated here."
+        v-else
+        title="Waiting for backend handshake samples"
+        description="Passive TCP handshake latency (SYN to SYN-ACK) will populate automatically as new connections complete."
       />
     </article>
 

@@ -51,7 +51,7 @@ pub fn handle_tcp_packet(
     // reset rather than an orderly close.
     if tcp_rst {
         close_flow(packet, direction, CloseKind::Reset, flow_map)?;
-        return existing_flow(packet, direction, flow_map);
+        return existing_flow(packet, direction, flow_map, false);
     }
 
     if is_new_client_syn(tcp_syn, tcp_ack, *direction) {
@@ -63,7 +63,7 @@ pub fn handle_tcp_packet(
         close_flow(packet, direction, CloseKind::Fin, flow_map)?;
     }
 
-    existing_flow(packet, direction, flow_map)
+    existing_flow(packet, direction, flow_map, tcp_syn && tcp_ack)
 }
 
 fn close_flow(
@@ -150,6 +150,7 @@ pub(super) fn existing_flow(
     packet: &mut Packet,
     direction: &FlowDirection,
     flow_map: &'static HashMap<FlowKeyV4, Flow>,
+    is_syn_ack: bool,
 ) -> Result<TcpOutcome, XlbErr> {
     let flow_key = utils::get_flow_key(packet, direction);
 
@@ -168,9 +169,16 @@ pub(super) fn existing_flow(
 
     packet_log_trace!(packet, "Recognized flow");
 
+    let now_ns = utils::monotonic_time_ns();
+    // On the very first `ToClient` packet (`packets_transfer == 1` as initialized
+    // at SYN), a backend `SYN|ACK` completes the passive backend handshake sample.
+    if *direction == FlowDirection::ToClient && is_syn_ack && flow.packets_transfer == 1 {
+        utils::record_handshake_latency_ns(now_ns.saturating_sub(flow.created_at_ns));
+    }
+
     flow.bytes_transfer += packet.size();
     flow.packets_transfer += 1;
-    flow.last_seen_ns = utils::monotonic_time_ns();
+    flow.last_seen_ns = now_ns;
 
     Ok(TcpOutcome::forward(PacketFlow {
         iface: utils::flow_to_iface(flow),

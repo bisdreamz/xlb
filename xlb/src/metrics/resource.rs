@@ -9,6 +9,7 @@ struct ResourceMetrics {
     process_cpu_utilization: Gauge<f64>,
     network_utilization: Gauge<f64>,
     flow_map_utilization: Gauge<f64>,
+    nat_port_utilization: Gauge<f64>,
     overall_utilization: Gauge<f64>,
 }
 
@@ -43,9 +44,16 @@ pub fn init(meter: &Meter) -> Result<()> {
             .with_description("Flow-map entries as a percentage of map capacity")
             .with_unit("%")
             .build(),
+        nat_port_utilization: meter
+            .f64_gauge("xlb.resource.nat_port.utilization")
+            .with_description(
+                "Worst-case occupied NAT ephemeral ports on any backend port as a percentage of range",
+            )
+            .with_unit("%")
+            .build(),
         overall_utilization: meter
             .f64_gauge("xlb.resource.utilization")
-            .with_description("Maximum XLB CPU, network, or flow-map utilization")
+            .with_description("Maximum XLB CPU, network, flow-map, or NAT-port utilization")
             .with_unit("%")
             .build(),
     };
@@ -76,6 +84,9 @@ pub fn log(utilization: &ResourceUtilization) {
     }
     if let Some(flow_map) = utilization.flow_map_percent {
         metrics.flow_map_utilization.record(flow_map, &[]);
+    }
+    if let Some(nat_port) = utilization.nat_port_percent {
+        metrics.nat_port_utilization.record(nat_port, &[]);
     }
     if let Some(overall) = utilization.overall_percent {
         metrics.overall_utilization.record(overall, &[]);

@@ -4,6 +4,17 @@ pub const MAX_BACKENDS: u32 = 4096;
 pub const BACKEND_TABLE_ENTRIES: u32 = MAX_BACKENDS * 2;
 pub const MAX_ACTIVE_FLOWS: u32 = 1_000_000;
 
+/// NAT ephemeral source port range allocated per `(xlb_src_ip, backend_ip, backend_port)`.
+pub const EPHEMERAL_PORT_START: u16 = 5000;
+pub const EPHEMERAL_PORT_COUNT: u32 = 50_000;
+
+/// Indices into the per-CPU `DATAPLANE_ERRORS` BPF map.
+pub const DATAPLANE_ERR_MAP_INSERT_FAILED: u32 = 0;
+pub const DATAPLANE_ERR_NO_EPHEMERAL_PORTS: u32 = 1;
+pub const DATAPLANE_ERR_NO_BACKENDS: u32 = 2;
+pub const DATAPLANE_ERR_OTHER: u32 = 3;
+pub const DATAPLANE_ERROR_BUCKETS: u32 = 4;
+
 /// Pack `(bank, count)` into a single `u32` published atomically to XDP.
 #[inline(always)]
 pub const fn pack_backend_state(bank: u32, count: u32) -> u32 {

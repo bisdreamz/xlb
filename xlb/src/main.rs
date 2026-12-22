@@ -101,6 +101,10 @@ async fn main() -> anyhow::Result<()> {
         .take_map("FLOW_PAIR_INVARIANTS")
         .ok_or_else(|| anyhow!("Failed to load FLOW_PAIR_INVARIANTS map"))?
         .try_into()?;
+    let dataplane_errors: PerCpuArray<_, u64> = ebpf
+        .take_map("DATAPLANE_ERRORS")
+        .ok_or_else(|| anyhow!("Failed to load DATAPLANE_ERRORS map"))?
+        .try_into()?;
 
     let status = Arc::new(StatusState::new(StatusMetadata {
         service: service_name.clone(),
@@ -131,6 +135,7 @@ async fn main() -> anyhow::Result<()> {
             backend_state: ebpf_backend_state,
             flows: ebpf_flows,
             flow_pair_invariants,
+            dataplane_errors,
         },
         Duration::from_secs(config.orphan_ttl_secs as u64),
         Duration::from_mins(1),

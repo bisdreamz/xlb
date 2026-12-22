@@ -102,6 +102,7 @@ pub fn xlb(ctx: XdpContext) -> u32 {
                 xdp_action::XDP_DROP
             }
             Err(xlb_err) => {
+                handler::utils::record_dataplane_error(&xlb_err);
                 let err_str: &'static str = xlb_err.into();
                 packet_log_warn!(packet, "Failed to handle packet: {}", err_str);
 

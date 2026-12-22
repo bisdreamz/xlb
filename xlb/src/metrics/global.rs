@@ -1,6 +1,7 @@
 use crate::config::Host;
-use crate::r#loop::utils::LbFlowStats;
+use crate::r#loop::utils::{DataplaneErrorCounts, LbFlowStats};
 use anyhow::Result;
+use opentelemetry::KeyValue;
 use opentelemetry::metrics::{Counter, Gauge, Meter};
 use std::sync::OnceLock;
 
@@ -11,6 +12,7 @@ struct GlobalMetrics {
     connections_closed: Counter<u64>,
     connections_orphaned: Counter<u64>,
     flow_pair_invariant_violations: Counter<u64>,
+    dataplane_errors: Counter<u64>,
 }
 
 static METRICS: OnceLock<GlobalMetrics> = OnceLock::new();
@@ -49,6 +51,11 @@ pub fn init(meter: &Meter) -> Result<()> {
                 "Observations of missing, mismatched, or concurrently removed flow-pair entries",
             )
             .build(),
+
+        dataplane_errors: meter
+            .u64_counter("xlb.dataplane.errors")
+            .with_description("XDP dataplane packet drop/error counts by reason")
+            .build(),
     };
 
     METRICS
@@ -64,6 +71,25 @@ pub fn record_flow_pair_invariant_violations(count: u64) {
     };
 
     metrics.flow_pair_invariant_violations.add(count, &[]);
+}
+
+pub fn record_dataplane_errors(delta: DataplaneErrorCounts) {
+    let Some(metrics) = METRICS.get() else {
+        return;
+    };
+
+    for (reason, count) in [
+        ("map_insert_failed", delta.map_insert_failed),
+        ("no_ephemeral_ports", delta.no_ephemeral_ports),
+        ("no_backends", delta.no_backends),
+        ("other", delta.other),
+    ] {
+        if count > 0 {
+            metrics
+                .dataplane_errors
+                .add(count, &[KeyValue::new("reason", reason)]);
+        }
+    }
 }
 
 pub fn record_connections_orphaned(count: u64) {

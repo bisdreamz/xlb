@@ -79,6 +79,9 @@ pub fn handle_syn(
             ExistingSyn::Create | ExistingSyn::Drop => Ok(TcpOutcome::DROP),
         },
         Err(InstallError::NoEphemeralPorts) => {
+            utils::record_dataplane_error_bucket(
+                xlb_common::consts::DATAPLANE_ERR_NO_EPHEMERAL_PORTS,
+            );
             packet.rst()?;
             Ok(TcpOutcome::REPLY)
         }
@@ -253,6 +256,14 @@ fn remove_generation(
     }
 }
 
+/// Linux errno for `EEXIST` returned by `bpf_map_update_elem(..., BPF_NOEXIST)`.
+const BPF_ERR_EEXIST: i32 = -17;
+
+#[inline(always)]
+const fn is_bpf_eexist(errno: i32) -> bool {
+    errno == BPF_ERR_EEXIST
+}
+
 /// Install both directional entries without overwriting a concurrent winner.
 fn install_flow_pair(
     packet: &mut Packet,
@@ -276,7 +287,9 @@ fn install_flow_pair(
 
     for _ in 0..MAX_PORT_ATTEMPTS {
         let pair_tag = unsafe { bpf_get_prandom_u32() };
-        let ephemeral_port = (pair_tag % 50000) as u16 + 5000;
+        let ephemeral_port =
+            (pair_tag % xlb_common::consts::EPHEMERAL_PORT_COUNT) as u16
+                + xlb_common::consts::EPHEMERAL_PORT_START;
         let client_key = utils::client_flow_key(
             backend.ip as u32,
             backend.src_iface_ip as u32,
@@ -309,11 +322,8 @@ fn install_flow_pair(
                 dst_port: server_flow.dst_port,
             };
 
-            if flow_map
-                .insert(server_key, server_flow, BPF_NOEXIST as u64)
-                .is_err()
-            {
-                return if flow_map.get_ptr(server_key).is_some() {
+            if let Err(errno) = flow_map.insert(server_key, server_flow, BPF_NOEXIST as u64) {
+                return if is_bpf_eexist(errno as i32) || flow_map.get_ptr(server_key).is_some() {
                     Err(InstallError::ForwardConflict)
                 } else {
                     Err(InstallError::MapInsertFailed)
@@ -329,15 +339,12 @@ fn install_flow_pair(
             now_ns,
             pair_tag,
         );
-        if flow_map
-            .insert(client_key, client_flow, BPF_NOEXIST as u64)
-            .is_err()
-        {
+        if let Err(errno) = flow_map.insert(client_key, client_flow, BPF_NOEXIST as u64) {
             if !rollback_generation(flow_map, &server_key, pair_tag) {
                 return Err(InstallError::MapInsertFailed);
             }
 
-            if flow_map.get_ptr(client_key).is_some() {
+            if is_bpf_eexist(errno as i32) || flow_map.get_ptr(client_key).is_some() {
                 continue;
             }
             return Err(InstallError::MapInsertFailed);

@@ -1,6 +1,6 @@
 use super::{egress, global, ingress, resource};
 use crate::config::{Host, OtelConfig, OtelProtocol};
-use crate::r#loop::utils::LbFlowStats;
+use crate::r#loop::utils::{DataplaneErrorCounts, LbFlowStats};
 use anyhow::Result;
 use opentelemetry::KeyValue;
 use opentelemetry::metrics::MeterProvider;
@@ -137,4 +137,9 @@ pub fn record_flow_pair_invariant_violations(count: u64) {
 /// Record orphan cleanup once per connection rather than per directional entry.
 pub fn record_connections_orphaned(count: u64) {
     global::record_connections_orphaned(count);
+}
+
+/// Record XDP dataplane error deltas by reason.
+pub fn record_dataplane_errors(delta: DataplaneErrorCounts) {
+    global::record_dataplane_errors(delta);
 }

@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::RwLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use xlb_common::consts;
 use xlb_common::types::Backend;
 
 pub const DEFAULT_MAX_SAMPLE_AGE: Duration = Duration::from_secs(30);
@@ -25,6 +26,7 @@ struct Sample {
     provider: ProviderStatus,
     directional_flow_entries: u64,
     flow_map_complete: bool,
+    dataplane_errors: DataplaneErrorStatus,
     connections: ConnectionStatus,
     ingress: TrafficStatus,
     egress: TrafficStatus,
@@ -172,6 +174,12 @@ impl StatusState {
             },
             directional_flow_entries: stats.flow_map_entries,
             flow_map_complete: stats.flow_map_complete,
+            dataplane_errors: DataplaneErrorStatus {
+                map_insert_failed_total: stats.dataplane_error_totals.map_insert_failed,
+                no_ephemeral_ports_total: stats.dataplane_error_totals.no_ephemeral_ports,
+                no_backends_total: stats.dataplane_error_totals.no_backends,
+                other_total: stats.dataplane_error_totals.other,
+            },
             connections,
             ingress,
             egress,
@@ -265,6 +273,10 @@ impl StatusState {
                 flow_map_complete: sample
                     .as_ref()
                     .is_some_and(|sample| sample.flow_map_complete),
+                errors: sample
+                    .as_ref()
+                    .map(|sample| sample.dataplane_errors.clone())
+                    .unwrap_or_default(),
             },
             connections: sample
                 .as_ref()
@@ -369,6 +381,7 @@ fn backend_statuses(
             discovered: true,
             available_for_new_connections: routable.contains(&host.ip),
             time_in_pool_seconds: 0,
+            nat_port_percent: stats.flow_map_complete.then_some(0.0),
             connections: ConnectionStatus::default(),
             ingress: TrafficStatus::default(),
             egress: TrafficStatus::default(),
@@ -383,9 +396,15 @@ fn backend_statuses(
             discovered: false,
             available_for_new_connections: false,
             time_in_pool_seconds: 0,
+            nat_port_percent: stats.flow_map_complete.then_some(0.0),
             connections: ConnectionStatus::default(),
             ingress: TrafficStatus::default(),
             egress: TrafficStatus::default(),
+        });
+        backend.nat_port_percent = stats.flow_map_complete.then(|| {
+            (f64::from(aggregate.max_nat_port_conns) / f64::from(consts::EPHEMERAL_PORT_COUNT)
+                * 100.0)
+                .clamp(0.0, 100.0)
         });
         backend.connections =
             connection_status(aggregate, sample_seconds, &CumulativeTotals::default());

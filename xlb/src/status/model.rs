@@ -139,6 +139,7 @@ pub struct ResourceStatus {
     pub process_cpu_percent: Option<f64>,
     pub network_percent: Option<f64>,
     pub flow_map_percent: Option<f64>,
+    pub nat_port_percent: Option<f64>,
     pub overall_percent: Option<f64>,
 }
 
@@ -150,9 +151,18 @@ impl From<ResourceUtilization> for ResourceStatus {
             process_cpu_percent: finite(value.process_cpu_percent),
             network_percent: finite(value.network_percent),
             flow_map_percent: finite(value.flow_map_percent),
+            nat_port_percent: finite(value.nat_port_percent),
             overall_percent: finite(value.overall_percent),
         }
     }
+}
+
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+pub struct DataplaneErrorStatus {
+    pub map_insert_failed_total: u64,
+    pub no_ephemeral_ports_total: u64,
+    pub no_backends_total: u64,
+    pub other_total: u64,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -162,6 +172,7 @@ pub struct BackendStatus {
     pub discovered: bool,
     pub available_for_new_connections: bool,
     pub time_in_pool_seconds: u64,
+    pub nat_port_percent: Option<f64>,
     pub connections: ConnectionStatus,
     pub ingress: TrafficStatus,
     pub egress: TrafficStatus,
@@ -186,6 +197,7 @@ pub struct DataplaneStatus {
     pub ports: Vec<PortStatus>,
     pub directional_flow_entries: u64,
     pub flow_map_complete: bool,
+    pub errors: DataplaneErrorStatus,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]

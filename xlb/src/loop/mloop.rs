@@ -1,7 +1,7 @@
 use crate::r#loop::cleanup::{CleanupSummary, prune_orphaned_or_closed};
 use crate::r#loop::metrics::Metrics;
 use crate::r#loop::utils;
-use crate::r#loop::utils::LbFlowStats;
+use crate::r#loop::utils::{DataplaneErrorCounts, LbFlowStats};
 use crate::metrics;
 use crate::provider::{BackendProvider, hosts_to_backends_with_routes};
 use crate::status::StatusState;
@@ -29,6 +29,7 @@ pub struct MaintenanceMaps {
     pub backend_state: Array<MapData, u32>,
     pub flows: HashMap<MapData, FlowKeyV4, Flow>,
     pub flow_pair_invariants: PerCpuArray<MapData, u64>,
+    pub dataplane_errors: PerCpuArray<MapData, u64>,
 }
 
 impl MaintenanceLoopHandle {
@@ -85,6 +86,10 @@ pub struct MaintenanceLoop {
     ebpf_flows: HashMap<MapData, FlowKeyV4, Flow>,
     /// Per-CPU count of flow-pair invariant repairs performed in eBPF.
     flow_pair_invariants: PerCpuArray<MapData, u64>,
+    /// Per-CPU dataplane drop/error counters indexed by `consts::DATAPLANE_ERR_*`.
+    dataplane_errors: PerCpuArray<MapData, u64>,
+    /// Last cumulative dataplane error totals used to emit metric deltas.
+    last_dataplane_errors: DataplaneErrorCounts,
     /// If a flow is active longer than this TTL it is considered
     /// to be an orpaned connection (closed w/o fin or rst)
     orphan_ttl: Duration,
@@ -127,6 +132,7 @@ impl MaintenanceLoop {
             backend_state,
             flows,
             flow_pair_invariants,
+            dataplane_errors,
         } = maps;
         Self {
             shutdown: OnceLock::new(),
@@ -137,6 +143,8 @@ impl MaintenanceLoop {
             steering,
             ebpf_flows: flows,
             flow_pair_invariants,
+            dataplane_errors,
+            last_dataplane_errors: DataplaneErrorCounts::default(),
             orphan_ttl,
             tcp_time_wait_ttl,
             last_run_ns: 0,
@@ -213,9 +221,11 @@ impl MaintenanceLoop {
         }
 
         stats.available_backends = new_backends.len() as u32;
-        stats.resource_utilization = self
-            .resource_sampler
-            .sample(stats.flow_map_entries, stats.flow_map_complete);
+        stats.resource_utilization = self.resource_sampler.sample(
+            stats.flow_map_entries,
+            stats.max_nat_port_conns,
+            stats.flow_map_complete,
+        );
 
         // On a complete scan, replace the baseline so closed flows are pruned.
         // On a partial scan, merge observed entries while preserving unseen
@@ -301,6 +311,22 @@ impl MaintenanceLoop {
             metrics::record_flow_pair_invariant_violations(invariant_violations);
         }
 
+        let sampled_errors = read_dataplane_errors(&self.dataplane_errors);
+        let (err_totals, err_delta) =
+            merge_dataplane_errors(self.last_dataplane_errors, sampled_errors);
+        self.last_dataplane_errors = err_totals;
+        stats.dataplane_error_totals = err_totals;
+        metrics::record_dataplane_errors(err_delta);
+        if err_delta.map_insert_failed > 0 || err_delta.no_ephemeral_ports > 0 {
+            warn!(
+                "Dataplane flow-installation errors this interval: map_insert_failed={} no_ephemeral_ports={} no_backends={} other={}",
+                err_delta.map_insert_failed,
+                err_delta.no_ephemeral_ports,
+                err_delta.no_backends,
+                err_delta.other
+            );
+        }
+
         apply_orphan_cleanup_stats(&mut stats, &cleanup);
 
         // Readiness describes the backend set actually committed to the BPF
@@ -350,6 +376,67 @@ impl MaintenanceLoop {
             task: Some(task),
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct SampledDataplaneErrors {
+    map_insert_failed: Option<u64>,
+    no_ephemeral_ports: Option<u64>,
+    no_backends: Option<u64>,
+    other: Option<u64>,
+}
+
+fn read_dataplane_errors(map: &PerCpuArray<MapData, u64>) -> SampledDataplaneErrors {
+    let sum_bucket = |bucket: u32| -> Option<u64> {
+        match map.get(&bucket, 0) {
+            Ok(values) => Some(
+                values
+                    .iter()
+                    .fold(0u64, |sum, count| sum.saturating_add(*count)),
+            ),
+            Err(err) => {
+                warn!("Failed to read dataplane error bucket {bucket}: {err}");
+                None
+            }
+        }
+    };
+
+    SampledDataplaneErrors {
+        map_insert_failed: sum_bucket(consts::DATAPLANE_ERR_MAP_INSERT_FAILED),
+        no_ephemeral_ports: sum_bucket(consts::DATAPLANE_ERR_NO_EPHEMERAL_PORTS),
+        no_backends: sum_bucket(consts::DATAPLANE_ERR_NO_BACKENDS),
+        other: sum_bucket(consts::DATAPLANE_ERR_OTHER),
+    }
+}
+
+/// Advance cumulative totals and emit per-interval deltas, retaining the prior
+/// baseline (delta 0) for any bucket whose BPF read transiently failed.
+fn merge_dataplane_errors(
+    prev: DataplaneErrorCounts,
+    sampled: SampledDataplaneErrors,
+) -> (DataplaneErrorCounts, DataplaneErrorCounts) {
+    let step = |prev_val: u64, next: Option<u64>| match next {
+        Some(val) => (val, val.saturating_sub(prev_val)),
+        None => (prev_val, 0),
+    };
+    let (map_insert_failed, d_map) = step(prev.map_insert_failed, sampled.map_insert_failed);
+    let (no_ephemeral_ports, d_ports) = step(prev.no_ephemeral_ports, sampled.no_ephemeral_ports);
+    let (no_backends, d_backends) = step(prev.no_backends, sampled.no_backends);
+    let (other, d_other) = step(prev.other, sampled.other);
+    (
+        DataplaneErrorCounts {
+            map_insert_failed,
+            no_ephemeral_ports,
+            no_backends,
+            other,
+        },
+        DataplaneErrorCounts {
+            map_insert_failed: d_map,
+            no_ephemeral_ports: d_ports,
+            no_backends: d_backends,
+            other: d_other,
+        },
+    )
 }
 
 fn apply_orphan_cleanup_stats(stats: &mut LbFlowStats, cleanup: &CleanupSummary) {
@@ -505,5 +592,30 @@ mod tests {
         assert_eq!(stats.totals.to_client.orphaned_conns, 0);
         assert_eq!(stats.backends[&backend_ip].to_server.orphaned_conns, 2);
         assert_eq!(stats.backends[&backend_ip].to_client.orphaned_conns, 0);
+    }
+
+    #[test]
+    fn merge_dataplane_errors_retains_baseline_on_transient_read_failure() {
+        let prev = DataplaneErrorCounts {
+            map_insert_failed: 10,
+            no_ephemeral_ports: 25,
+            no_backends: 3,
+            other: 1,
+        };
+        let sampled = SampledDataplaneErrors {
+            map_insert_failed: None,
+            no_ephemeral_ports: Some(30),
+            no_backends: None,
+            other: Some(1),
+        };
+        let (totals, delta) = merge_dataplane_errors(prev, sampled);
+        assert_eq!(totals.map_insert_failed, 10);
+        assert_eq!(delta.map_insert_failed, 0);
+        assert_eq!(totals.no_ephemeral_ports, 30);
+        assert_eq!(delta.no_ephemeral_ports, 5);
+        assert_eq!(totals.no_backends, 3);
+        assert_eq!(delta.no_backends, 0);
+        assert_eq!(totals.other, 1);
+        assert_eq!(delta.other, 0);
     }
 }

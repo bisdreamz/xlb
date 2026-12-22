@@ -1,14 +1,19 @@
 use crate::config::routing::RoutingMode;
 use crate::net::{IpVersion, Proto};
 use crate::types::PortMapping;
+use serde::{Deserialize, Serialize};
+
+#[cfg(feature = "user")]
+use schemars::JsonSchema;
 
 #[repr(u8)]
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "user", derive(JsonSchema))]
+#[serde(rename_all = "snake_case")]
 pub enum Strategy {
     #[default]
     RoundRobin,
-    // LeastConns,
-    //Adaptive
+    P2cPps,
 }
 
 #[cfg(feature = "user")]

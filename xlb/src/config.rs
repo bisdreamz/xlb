@@ -1,3 +1,4 @@
+use crate::steering::PpsSteeringConfig;
 use anyhow::{Result, bail};
 use config::Config;
 use schemars::JsonSchema;
@@ -5,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
+use xlb_common::config::ebpf::Strategy;
 use xlb_common::config::routing::RoutingMode;
 use xlb_common::net::Proto;
 use xlb_common::types::PortMapping;
@@ -189,6 +191,12 @@ pub struct XlbConfig {
     /// only nat is supported
     #[serde(default)]
     pub mode: RoutingMode,
+    /// Backend selection strategy (`round_robin` or `p2c_pps`).
+    #[serde(default)]
+    pub strategy: Strategy,
+    /// Tuning knobs for PPS-based steering (`strategy: p2c_pps`).
+    #[serde(default)]
+    pub steering: PpsSteeringConfig,
     /// The duration by which an inactive flow,
     /// which has not seen any closure, is considered
     /// orphaned. Values below five minutes are raised
@@ -273,6 +281,21 @@ impl XlbConfig {
         }
         if self.resources.network_capacity_mbps == Some(0) {
             bail!("Network capacity must be greater than zero megabits per second");
+        }
+        if !self.steering.ewma_alpha.is_finite()
+            || self.steering.ewma_alpha <= 0.0
+            || self.steering.ewma_alpha > 1.0
+        {
+            bail!("steering.ewma_alpha must be in (0.0, 1.0]");
+        }
+        if !self.steering.min_ramp_factor.is_finite()
+            || self.steering.min_ramp_factor <= 0.0
+            || self.steering.min_ramp_factor > 1.0
+        {
+            bail!("steering.min_ramp_factor must be in (0.0, 1.0]");
+        }
+        if !self.steering.pps_floor.is_finite() || self.steering.pps_floor < 1.0 {
+            bail!("steering.pps_floor must be finite and >= 1.0");
         }
 
         if self.proto != Proto::Tcp {
@@ -472,6 +495,38 @@ shutdown_timeout: 15
 
         load_test_config("xdp-attach-unknown", &yaml)
             .expect_err("an unrecognized attach mode must not silently default");
+    }
+
+    #[test]
+    fn load_defaults_strategy_to_round_robin_and_accepts_p2c_pps() {
+        let default_cfg =
+            load_test_config("default-strategy", MINIMAL_CONFIG).expect("default config must load");
+        assert_eq!(default_cfg.strategy, Strategy::RoundRobin);
+
+        let yaml = format!(
+            "{MINIMAL_CONFIG}\nstrategy: p2c_pps\nsteering:\n  ewma_alpha: 0.3\n  ramp_duration_secs: 45\n  min_ramp_factor: 0.2\n  pps_floor: 50.0\n"
+        );
+        let cfg = load_test_config("p2c-strategy", &yaml).expect("p2c_pps config must load");
+        assert_eq!(cfg.strategy, Strategy::P2cPps);
+        assert_eq!(cfg.steering.ewma_alpha, 0.3);
+        assert_eq!(cfg.steering.ramp_duration_secs, 45);
+        assert_eq!(cfg.steering.min_ramp_factor, 0.2);
+        assert_eq!(cfg.steering.pps_floor, 50.0);
+    }
+
+    #[test]
+    fn load_rejects_invalid_steering_parameters() {
+        let bad_strategy = format!("{MINIMAL_CONFIG}\nstrategy: magic\n");
+        assert!(load_test_config("bad-strategy", &bad_strategy).is_err());
+
+        let bad_alpha = format!("{MINIMAL_CONFIG}\nsteering:\n  ewma_alpha: 0.0\n");
+        assert!(load_test_config("bad-alpha", &bad_alpha).is_err());
+
+        let bad_ramp = format!("{MINIMAL_CONFIG}\nsteering:\n  min_ramp_factor: 1.5\n");
+        assert!(load_test_config("bad-ramp", &bad_ramp).is_err());
+
+        let bad_floor = format!("{MINIMAL_CONFIG}\nsteering:\n  pps_floor: 0.5\n");
+        assert!(load_test_config("bad-floor", &bad_floor).is_err());
     }
 
     #[test]

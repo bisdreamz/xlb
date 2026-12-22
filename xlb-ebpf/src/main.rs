@@ -26,10 +26,9 @@ use xlb_common::types::{Backend, Flow, FlowKeyV4};
 #[map(name = "CONFIG")]
 static CONFIG: Array<EbpfConfig> = Array::with_max_entries(1, 0);
 
-/// Shared global list of available ['Backend'] entries
-/// which includes stat aggregations for live flows
+/// Double-buffered list of available ['Backend'] entries (two banks of `MAX_BACKENDS`).
 #[map(name = "BACKENDS")]
-static BACKENDS: Array<Backend> = Array::with_max_entries(consts::MAX_BACKENDS, 0);
+static BACKENDS: Array<Backend> = Array::with_max_entries(consts::BACKEND_TABLE_ENTRIES, 0);
 
 #[map(name = "FLOW_MAP")]
 static mut FLOW_MAP: HashMap<FlowKeyV4, Flow> =

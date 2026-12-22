@@ -7,7 +7,7 @@ use aya::programs::{Xdp, XdpMode};
 use aya::{Ebpf, EbpfLoader};
 use log::{info, warn};
 use std::net::IpAddr;
-use xlb_common::config::ebpf::{EbpfConfig, Strategy};
+use xlb_common::config::ebpf::EbpfConfig;
 use xlb_common::types::PortMapping;
 
 pub struct LoadedEbpf {
@@ -28,7 +28,7 @@ pub fn to_ebpf_config(cfg: &XlbConfig, iface: &ListenIface) -> EbpfConfig {
     port_mappings[..cfg.ports.len()].copy_from_slice(&cfg.ports);
 
     EbpfConfig {
-        strategy: Strategy::RoundRobin,
+        strategy: cfg.strategy,
         mode: cfg.mode,
         ip_addr: ip_bits,
         ip_ver: iface.ver,

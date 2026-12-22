@@ -282,7 +282,13 @@ const chartUnit = computed(
               </div>
               <div>
                 <dt>Readiness drops</dt>
-                <dd>{{ integer.format(backend.readinessFailures ?? 0) }}</dd>
+                <dd>
+                  {{
+                    backend.readinessFailures === null || backend.readinessFailures === undefined
+                      ? '—'
+                      : integer.format(backend.readinessFailures)
+                  }}
+                </dd>
               </div>
               <div>
                 <dt>NAT port usage</dt>

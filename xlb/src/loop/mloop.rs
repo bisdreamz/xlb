@@ -110,11 +110,14 @@ pub struct MaintenanceLoop {
     last_run_ns: u64,
     /// Last cumulative dataplane invariant count used to emit metric deltas.
     last_flow_pair_invariants: u64,
-    /// Per-flow tracking for delta calculations: flow_key -> (bytes, packets, observed_at_ns)
-    /// Prevents underflow when flows are deleted, avoids improper bandwidth dips
-    /// during connection closures, and computes exact per-flow elapsed time across
-    /// partial scans.
-    prev_flow_stats: std::collections::HashMap<FlowKeyV4, (u64, u64, u64)>,
+    /// Per-flow tracking for delta calculations:
+    /// `flow_key -> (pair_tag, bytes, packets, observed_at_ns)`.
+    /// Matching `pair_tag` prevents reused NAT ports / tuples from subtracting
+    /// a dead connection's counters, and per-flow timestamps normalize deltas
+    /// across partial scans.
+    prev_flow_stats: std::collections::HashMap<FlowKeyV4, (u32, u64, u64, u64)>,
+    /// Configured `FLOW_MAP` capacity used to bound raw iterator steps per scan.
+    max_active_flows: u32,
     /// Samples the bounded resources used by this XLB instance.
     resource_sampler: ResourceSampler,
     /// Suppresses repeated warnings while flow-map iteration remains incomplete.
@@ -162,6 +165,7 @@ impl MaintenanceLoop {
             last_run_ns: 0,
             last_flow_pair_invariants: 0,
             prev_flow_stats: std::collections::HashMap::new(),
+            max_active_flows,
             resource_sampler: ResourceSampler::new(
                 attached_interfaces,
                 network_capacity_mbps,
@@ -201,7 +205,19 @@ impl MaintenanceLoop {
 
         let mut flow_iteration_errors = 0u64;
         let mut first_flow_iteration_error = None;
-        let flows = self.ebpf_flows.iter().filter_map(|entry| match entry {
+        let mut flow_iteration_truncated = false;
+        // Bound raw iterator steps so heavy concurrent XDP deletion churn
+        // (`BPF_MAP_GET_NEXT_KEY` restarts) can never stall the maintenance loop.
+        let max_scan_steps = (self.max_active_flows as usize).saturating_mul(2).max(2_048);
+        let mut scanned_steps = 0usize;
+        let flows = self.ebpf_flows.iter().take_while(|_| {
+            if scanned_steps >= max_scan_steps {
+                flow_iteration_truncated = true;
+                return false;
+            }
+            scanned_steps += 1;
+            true
+        }).filter_map(|entry| match entry {
             Ok(entry) => Some(entry),
             Err(error) => {
                 flow_iteration_errors = flow_iteration_errors.saturating_add(1);
@@ -219,7 +235,7 @@ impl MaintenanceLoop {
             now_ns,
         );
 
-        stats.flow_map_complete = flow_iteration_errors == 0;
+        stats.flow_map_complete = flow_iteration_errors == 0 && !flow_iteration_truncated;
         if flow_iteration_errors > 0 && !self.flow_iteration_error_reported {
             warn!(
                 "Flow-map iteration was incomplete (errors={}, first={}); suppressing flow-map and combined resource utilization until recovery",

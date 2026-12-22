@@ -612,7 +612,10 @@ fn traffic_status(metrics: &Metrics, sample_seconds: f64, bytes_total: u64) -> T
     TrafficStatus {
         packets_per_second: finite_or_zero(metrics.packets_per_second),
         megabits_per_second: finite_or_zero(metrics.bandwidth_mbps),
-        bytes_per_second: rate(metrics.bytes_transferred, sample_seconds),
+        bytes_per_second: metrics
+            .bytes_per_second
+            .map(finite_or_zero)
+            .unwrap_or_else(|| rate(metrics.bytes_transferred, sample_seconds)),
         bytes_total,
     }
 }

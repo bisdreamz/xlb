@@ -20,6 +20,8 @@ pub struct Metrics {
     pub orphaned_conns: u32,
     /// Average bandwidth in Mbps between last poll
     pub bandwidth_mbps: f64,
+    /// Per-flow elapsed-time-normalized byte rate (when populated by `aggregate_flow_stats`)
+    pub bytes_per_second: Option<f64>,
     /// Average packets per second between last poll
     pub packets_per_second: f64,
     /// Total bytes transferred (delta since last poll)

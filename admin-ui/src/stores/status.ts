@@ -142,7 +142,7 @@ const liveBackend = (backend: StatusSnapshot['backends'][number]): Backend => {
     state: backend.available_for_new_connections ? 'available' : 'draining',
     timeInPoolSeconds: backend.time_in_pool_seconds ?? null,
     timeHealthySeconds: backend.time_healthy_seconds ?? null,
-    readinessFailures: backend.readiness_failures ?? 0,
+    readinessFailures: backend.readiness_failures ?? null,
     natPortPercent: backend.nat_port_percent ?? null,
     activeConnections: backend.connections.active,
     activeClients: backend.connections.active_clients,

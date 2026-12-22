@@ -16,7 +16,7 @@ export interface Backend {
   state: BackendState
   timeInPoolSeconds: number | null
   timeHealthySeconds?: number | null
-  readinessFailures?: number
+  readinessFailures?: number | null
   natPortPercent?: number | null
   activeConnections: number
   activeClients: number

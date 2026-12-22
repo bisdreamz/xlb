@@ -47,6 +47,7 @@ const axisValue = (value: number | null | undefined) => {
   if (value === null || value === undefined) return '—'
   if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M${props.unit}`
   if (value >= 1_000) return `${(value / 1_000).toFixed(value >= 10_000 ? 0 : 1)}k${props.unit}`
+  if (value > 0 && value < 1) return `${value.toFixed(2)}${props.unit}`
   return `${value.toFixed(value < 10 ? 1 : 0)}${props.unit}`
 }
 

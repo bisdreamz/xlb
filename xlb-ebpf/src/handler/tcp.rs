@@ -63,7 +63,7 @@ pub fn handle_tcp_packet(
         close_flow(packet, direction, CloseKind::Fin, flow_map)?;
     }
 
-    existing_flow(packet, direction, flow_map, tcp_syn && tcp_ack)
+    existing_flow(packet, direction, flow_map, tcp_syn && tcp_ack && !tcp_fin)
 }
 
 fn close_flow(

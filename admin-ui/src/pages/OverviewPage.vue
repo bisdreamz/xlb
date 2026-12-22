@@ -53,7 +53,7 @@ const uptime = computed(() => {
 })
 
 const formatBitrate = (mbps: number) => {
-  if (mbps >= 1_000) return `${(mbps / 1_000).toFixed(2)} Gbps`
+  if (mbps >= 999.5) return `${(mbps / 1_000).toFixed(2)} Gbps`
   if (mbps >= 100) return `${mbps.toFixed(0)} Mbps`
   return `${mbps.toFixed(1)} Mbps`
 }

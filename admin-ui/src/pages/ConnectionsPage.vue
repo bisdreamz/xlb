@@ -25,7 +25,11 @@ const connectionSeries = computed(() => [
 
 const handshakeLatency = computed(() => status.snapshot.value.handshake_latency)
 const hasHandshakeData = computed(() => (handshakeLatency.value?.samples_total ?? 0) > 0)
-const formatMs = (v: number | null | undefined) => (v === null || v === undefined ? '—' : `${v.toFixed(2)} ms`)
+const formatMs = (v: number | null | undefined) => {
+  if (v === null || v === undefined) return '—'
+  if (v < 0.01) return '< 0.01 ms'
+  return `${v.toFixed(2)} ms`
+}
 const handshakeSeries = computed(() => [
   { name: 'p50', color: '#167452', values: tail(status.history.handshakeP50Ms) },
   { name: 'p95', color: '#ef4b23', values: tail(status.history.handshakeP95Ms) },
@@ -191,8 +195,8 @@ const handshakeSeries = computed(() => [
           </dd>
         </div>
         <div>
-          <dt>Backend response <span class="proposed-text">Coming soon</span></dt>
-          <dd>Passive latency will identify a reachable but overloaded backend after collection lands.</dd>
+          <dt>Backend response</dt>
+          <dd>Passive SYN to SYN-ACK latency highlights reachable but overloaded backends.</dd>
         </div>
       </dl>
     </aside>

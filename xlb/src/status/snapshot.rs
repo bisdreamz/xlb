@@ -142,6 +142,9 @@ impl StatusState {
             inner
                 .backend_observed_at
                 .retain(|address, _| present_backend_ips.contains(address));
+            inner
+                .backend_health
+                .retain(|address, _| present_backend_ips.contains(address));
         }
         for (backend_ip, aggregate) in &stats.backends {
             add_to_totals(
@@ -177,7 +180,6 @@ impl StatusState {
                 &mut state.backend_observed_at,
                 &mut state.backend_health,
                 &mut backends,
-                stats.flow_map_complete,
                 sampled_at,
             );
         }
@@ -466,7 +468,6 @@ fn apply_backend_pool_durations(
     observed_at: &mut BTreeMap<IpAddr, Instant>,
     health_map: &mut BTreeMap<IpAddr, BackendHealthTracker>,
     backends: &mut [BackendStatus],
-    flow_map_complete: bool,
     sampled_at: Instant,
 ) {
     let present: HashSet<IpAddr> = backends.iter().map(|b| b.address).collect();
@@ -505,15 +506,16 @@ fn apply_backend_pool_durations(
         backend.readiness_failures = health.readiness_failures;
     }
 
-    if flow_map_complete {
-        for (ip, health) in health_map.iter_mut() {
-            if !present.contains(ip) {
-                if health.was_available {
-                    health.readiness_failures = health.readiness_failures.saturating_add(1);
-                }
-                health.healthy_since = None;
-                health.was_available = false;
+    // `available_for_new_connections` comes strictly from provider discovery, not
+    // `FLOW_MAP`, so any tracked backend absent from `present` is no longer routable
+    // even during an incomplete flow-map scan.
+    for (ip, health) in health_map.iter_mut() {
+        if !present.contains(ip) {
+            if health.was_available {
+                health.readiness_failures = health.readiness_failures.saturating_add(1);
             }
+            health.healthy_since = None;
+            health.was_available = false;
         }
     }
 }

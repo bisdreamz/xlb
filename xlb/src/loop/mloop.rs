@@ -511,18 +511,34 @@ fn merge_handshake_histogram(
     [u64; consts::HANDSHAKE_HIST_BUCKETS as usize],
     HandshakeLatencySummary,
 ) {
+    // Require a complete read of all buckets before advancing the baseline or
+    // computing quantiles, so a transient bucket error cannot skew either this
+    // tick or the recovery tick.
+    if sampled.iter().any(Option::is_none) {
+        let total_samples = prev.iter().fold(0u64, |sum, c| sum.saturating_add(*c));
+        return (
+            *prev,
+            HandshakeLatencySummary {
+                p50_ms: None,
+                p95_ms: None,
+                p99_ms: None,
+                samples: 0,
+                samples_total: total_samples,
+            },
+        );
+    }
+
     let mut next = *prev;
     let mut deltas = [0u64; consts::HANDSHAKE_HIST_BUCKETS as usize];
     let mut interval_samples = 0u64;
     let mut total_samples = 0u64;
 
     for i in 0..consts::HANDSHAKE_HIST_BUCKETS as usize {
-        if let Some(val) = sampled[i] {
-            let delta = val.saturating_sub(prev[i]);
-            next[i] = val;
-            deltas[i] = delta;
-            interval_samples = interval_samples.saturating_add(delta);
-        }
+        let val = sampled[i].unwrap_or(prev[i]);
+        let delta = val.saturating_sub(prev[i]);
+        next[i] = val;
+        deltas[i] = delta;
+        interval_samples = interval_samples.saturating_add(delta);
         total_samples = total_samples.saturating_add(next[i]);
     }
 
@@ -717,20 +733,27 @@ mod tests {
     }
 
     #[test]
-    fn merge_handshake_histogram_computes_quantiles_and_preserves_failed_reads() {
+    fn merge_handshake_histogram_computes_quantiles_and_suppresses_partial_reads() {
         let prev = [0u64; consts::HANDSHAKE_HIST_BUCKETS as usize];
-        let mut sampled = [Some(0u64); consts::HANDSHAKE_HIST_BUCKETS as usize];
-        sampled[9] = Some(50); // [512us, 1024us) -> midpoint 0.768ms
-        sampled[10] = Some(45); // [1024us, 2048us) -> midpoint 1.536ms
-        sampled[11] = Some(5); // [2048us, 4096us) -> midpoint 3.072ms
-        sampled[12] = None; // transient read error should retain prev=0
+        let mut partial = [Some(0u64); consts::HANDSHAKE_HIST_BUCKETS as usize];
+        partial[9] = Some(50);
+        partial[12] = None; // transient read error suppresses quantiles and holds baseline
+        let (held, partial_summary) = merge_handshake_histogram(&prev, &partial);
+        assert_eq!(held, prev);
+        assert_eq!(partial_summary.p50_ms, None);
+        assert_eq!(partial_summary.samples, 0);
 
-        let (next, summary) = merge_handshake_histogram(&prev, &sampled);
+        let mut complete = [Some(0u64); consts::HANDSHAKE_HIST_BUCKETS as usize];
+        complete[9] = Some(50); // [512us, 1024us) -> midpoint 0.768ms
+        complete[10] = Some(45); // [1024us, 2048us) -> midpoint 1.536ms
+        complete[11] = Some(5); // [2048us, 4096us) -> midpoint 3.072ms
+
+        let (next, summary) = merge_handshake_histogram(&held, &complete);
         assert_eq!(summary.samples, 100);
         assert_eq!(summary.samples_total, 100);
         assert_eq!(summary.p50_ms, Some(0.768));
         assert_eq!(summary.p95_ms, Some(1.536));
         assert_eq!(summary.p99_ms, Some(3.072));
-        assert_eq!(next[12], 0);
+        assert_eq!(next[9], 50);
     }
 }

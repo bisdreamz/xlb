@@ -172,7 +172,7 @@ pub struct BackendStatus {
     pub discovered: bool,
     pub available_for_new_connections: bool,
     pub time_in_pool_seconds: u64,
-    pub nat_port_percent: f64,
+    pub nat_port_percent: Option<f64>,
     pub connections: ConnectionStatus,
     pub ingress: TrafficStatus,
     pub egress: TrafficStatus,

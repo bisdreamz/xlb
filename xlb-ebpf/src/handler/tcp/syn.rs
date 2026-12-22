@@ -79,6 +79,9 @@ pub fn handle_syn(
             ExistingSyn::Create | ExistingSyn::Drop => Ok(TcpOutcome::DROP),
         },
         Err(InstallError::NoEphemeralPorts) => {
+            utils::record_dataplane_error_bucket(
+                xlb_common::consts::DATAPLANE_ERR_NO_EPHEMERAL_PORTS,
+            );
             packet.rst()?;
             Ok(TcpOutcome::REPLY)
         }
@@ -254,10 +257,10 @@ fn remove_generation(
 }
 
 /// Linux errno for `EEXIST` returned by `bpf_map_update_elem(..., BPF_NOEXIST)`.
-const BPF_ERR_EEXIST: i64 = -17;
+const BPF_ERR_EEXIST: i32 = -17;
 
 #[inline(always)]
-const fn is_bpf_eexist(errno: i64) -> bool {
+const fn is_bpf_eexist(errno: i32) -> bool {
     errno == BPF_ERR_EEXIST
 }
 
@@ -320,7 +323,7 @@ fn install_flow_pair(
             };
 
             if let Err(errno) = flow_map.insert(server_key, server_flow, BPF_NOEXIST as u64) {
-                return if is_bpf_eexist(errno as i64) || flow_map.get_ptr(server_key).is_some() {
+                return if is_bpf_eexist(errno as i32) || flow_map.get_ptr(server_key).is_some() {
                     Err(InstallError::ForwardConflict)
                 } else {
                     Err(InstallError::MapInsertFailed)
@@ -341,7 +344,7 @@ fn install_flow_pair(
                 return Err(InstallError::MapInsertFailed);
             }
 
-            if is_bpf_eexist(errno as i64) || flow_map.get_ptr(client_key).is_some() {
+            if is_bpf_eexist(errno as i32) || flow_map.get_ptr(client_key).is_some() {
                 continue;
             }
             return Err(InstallError::MapInsertFailed);

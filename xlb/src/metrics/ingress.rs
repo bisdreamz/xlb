@@ -82,12 +82,14 @@ pub fn log_ingress(stats: &LbFlowStats) {
             &[KeyValue::new("backend", backend_str.clone())],
         );
 
-        let port_pct = (f64::from(backend_stats.max_nat_port_conns)
-            / f64::from(consts::EPHEMERAL_PORT_COUNT)
-            * 100.0)
-            .clamp(0.0, 100.0);
-        m.nat_port_utilization
-            .record(port_pct, &[KeyValue::new("backend", backend_str.clone())]);
+        if stats.flow_map_complete {
+            let port_pct = (f64::from(backend_stats.max_nat_port_conns)
+                / f64::from(consts::EPHEMERAL_PORT_COUNT)
+                * 100.0)
+                .clamp(0.0, 100.0);
+            m.nat_port_utilization
+                .record(port_pct, &[KeyValue::new("backend", backend_str.clone())]);
+        }
 
         m.closures.add(
             backend_stats.to_server.closed_fin_by_client as u64,

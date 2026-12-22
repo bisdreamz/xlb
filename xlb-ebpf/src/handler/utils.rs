@@ -1,6 +1,35 @@
 use crate::handler::iface::Iface;
 use crate::net::packet::Packet;
 use aya_ebpf::helpers::bpf_ktime_get_ns;
+use aya_ebpf::macros::map;
+use aya_ebpf::maps::PerCpuArray;
+use xlb_common::XlbErr;
+use xlb_common::consts;
+
+/// Per-CPU dataplane drop/error counters indexed by `consts::DATAPLANE_ERR_*`.
+#[map(name = "DATAPLANE_ERRORS")]
+static DATAPLANE_ERRORS: PerCpuArray<u64> =
+    PerCpuArray::with_max_entries(consts::DATAPLANE_ERROR_BUCKETS, 0);
+
+#[inline(always)]
+pub fn record_dataplane_error_bucket(bucket: u32) {
+    if let Some(counter) = DATAPLANE_ERRORS.get_ptr_mut(bucket) {
+        unsafe {
+            *counter = (*counter).wrapping_add(1);
+        }
+    }
+}
+
+#[inline(always)]
+pub fn record_dataplane_error(err: &XlbErr) {
+    let bucket = match err {
+        XlbErr::ErrMapInsertFailed => consts::DATAPLANE_ERR_MAP_INSERT_FAILED,
+        XlbErr::ErrNoEphemeralPorts => consts::DATAPLANE_ERR_NO_EPHEMERAL_PORTS,
+        XlbErr::ErrNoBackends => consts::DATAPLANE_ERR_NO_BACKENDS,
+        _ => consts::DATAPLANE_ERR_OTHER,
+    };
+    record_dataplane_error_bucket(bucket);
+}
 use xlb_common::config::ebpf::EbpfConfig;
 use xlb_common::types::{Flow, FlowDirection, FlowKeyV4, PortMapping};
 

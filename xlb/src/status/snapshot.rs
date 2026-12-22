@@ -381,7 +381,7 @@ fn backend_statuses(
             discovered: true,
             available_for_new_connections: routable.contains(&host.ip),
             time_in_pool_seconds: 0,
-            nat_port_percent: 0.0,
+            nat_port_percent: stats.flow_map_complete.then_some(0.0),
             connections: ConnectionStatus::default(),
             ingress: TrafficStatus::default(),
             egress: TrafficStatus::default(),
@@ -396,15 +396,16 @@ fn backend_statuses(
             discovered: false,
             available_for_new_connections: false,
             time_in_pool_seconds: 0,
-            nat_port_percent: 0.0,
+            nat_port_percent: stats.flow_map_complete.then_some(0.0),
             connections: ConnectionStatus::default(),
             ingress: TrafficStatus::default(),
             egress: TrafficStatus::default(),
         });
-        backend.nat_port_percent = (f64::from(aggregate.max_nat_port_conns)
-            / f64::from(consts::EPHEMERAL_PORT_COUNT)
-            * 100.0)
-            .clamp(0.0, 100.0);
+        backend.nat_port_percent = stats.flow_map_complete.then(|| {
+            (f64::from(aggregate.max_nat_port_conns) / f64::from(consts::EPHEMERAL_PORT_COUNT)
+                * 100.0)
+                .clamp(0.0, 100.0)
+        });
         backend.connections =
             connection_status(aggregate, sample_seconds, &CumulativeTotals::default());
         backend.ingress = traffic_status(&aggregate.to_server, sample_seconds, 0);

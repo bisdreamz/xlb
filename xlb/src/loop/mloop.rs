@@ -118,6 +118,7 @@ impl MaintenanceLoop {
         tcp_time_wait_ttl: Duration,
         attached_interfaces: Vec<String>,
         network_capacity_mbps: Option<u64>,
+        max_active_flows: u32,
         steering: Box<dyn SteeringPolicy>,
         status: Arc<StatusState>,
     ) -> Self {
@@ -141,7 +142,11 @@ impl MaintenanceLoop {
             last_run_ns: 0,
             last_flow_pair_invariants: 0,
             prev_flow_stats: std::collections::HashMap::new(),
-            resource_sampler: ResourceSampler::new(attached_interfaces, network_capacity_mbps),
+            resource_sampler: ResourceSampler::new(
+                attached_interfaces,
+                network_capacity_mbps,
+                max_active_flows,
+            ),
             flow_iteration_error_reported: false,
             status,
         }

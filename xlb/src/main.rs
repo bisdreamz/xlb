@@ -136,6 +136,7 @@ async fn main() -> anyhow::Result<()> {
         Duration::from_mins(1),
         attached_interfaces,
         config.resources.network_capacity_mbps,
+        config.resources.max_active_flows,
         steering_policy,
         status.clone(),
     );

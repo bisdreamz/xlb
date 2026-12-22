@@ -3,7 +3,6 @@ mod network;
 
 use cpu::CpuSampler;
 use network::NetworkSampler;
-use xlb_common::consts;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct ResourceUtilization {
@@ -21,13 +20,14 @@ impl ResourceUtilization {
         process_cpu_percent: Option<f64>,
         network_percent: Option<f64>,
         flow_entries: u64,
+        max_active_flows: u32,
         flow_map_complete: bool,
     ) -> Self {
         let cpu_percent = host_cpu_percent
             .zip(process_cpu_percent)
             .map(|(host, process)| host.max(process));
         let flow_map_percent = flow_map_complete
-            .then(|| percent(flow_entries as f64, f64::from(consts::MAX_ACTIVE_FLOWS)));
+            .then(|| percent(flow_entries as f64, f64::from(max_active_flows)));
         let overall_percent = cpu_percent
             .zip(network_percent)
             .zip(flow_map_percent)
@@ -53,14 +53,20 @@ impl ResourceUtilization {
 pub struct ResourceSampler {
     cpu: CpuSampler,
     network: NetworkSampler,
+    max_active_flows: u32,
 }
 
 impl ResourceSampler {
     #[must_use]
-    pub fn new(attached_interfaces: Vec<String>, network_capacity_mbps: Option<u64>) -> Self {
+    pub fn new(
+        attached_interfaces: Vec<String>,
+        network_capacity_mbps: Option<u64>,
+        max_active_flows: u32,
+    ) -> Self {
         Self {
             cpu: CpuSampler::new(),
             network: NetworkSampler::new(attached_interfaces, network_capacity_mbps),
+            max_active_flows: max_active_flows.max(1),
         }
     }
 
@@ -73,6 +79,7 @@ impl ResourceSampler {
             cpu.process_percent,
             network_percent,
             flow_entries,
+            self.max_active_flows,
             flow_map_complete,
         )
     }
@@ -89,6 +96,7 @@ fn percent(value: f64, capacity: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use xlb_common::consts;
 
     #[test]
     fn overall_resource_utilization_is_the_largest_component() {
@@ -97,6 +105,7 @@ mod tests {
             Some(60.0),
             Some(72.0),
             u64::from(consts::MAX_ACTIVE_FLOWS) / 2,
+            consts::MAX_ACTIVE_FLOWS,
             true,
         );
 
@@ -112,6 +121,7 @@ mod tests {
             Some(55.0),
             None,
             u64::from(consts::MAX_ACTIVE_FLOWS),
+            consts::MAX_ACTIVE_FLOWS,
             true,
         );
 
@@ -121,11 +131,31 @@ mod tests {
 
     #[test]
     fn incomplete_flow_snapshot_suppresses_flow_and_overall_utilization() {
-        let utilization =
-            ResourceUtilization::from_components(Some(45.0), Some(55.0), Some(65.0), 10, false);
+        let utilization = ResourceUtilization::from_components(
+            Some(45.0),
+            Some(55.0),
+            Some(65.0),
+            10,
+            consts::MAX_ACTIVE_FLOWS,
+            false,
+        );
 
         assert_eq!(utilization.flow_map_percent, None);
         assert_eq!(utilization.overall_percent, None);
+    }
+
+    #[test]
+    fn custom_max_active_flows_controls_flow_map_percentage() {
+        let utilization = ResourceUtilization::from_components(
+            Some(10.0),
+            Some(10.0),
+            Some(10.0),
+            1_000_000,
+            4_000_000,
+            true,
+        );
+        assert_eq!(utilization.flow_map_percent, Some(25.0));
+        assert_eq!(utilization.overall_percent, Some(25.0));
     }
 
     #[test]

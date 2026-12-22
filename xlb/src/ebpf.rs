@@ -41,7 +41,9 @@ pub fn to_ebpf_config(cfg: &XlbConfig, iface: &ListenIface) -> EbpfConfig {
 pub fn load_ebpf_program(config: &XlbConfig, iface: &ListenIface) -> Result<LoadedEbpf> {
     let ebpf_config = to_ebpf_config(config, iface);
 
-    let mut ebpf = EbpfLoader::new().load(aya::include_bytes_aligned!(concat!(
+    let mut loader = EbpfLoader::new();
+    loader.set_max_entries("FLOW_MAP", config.resources.max_active_flows);
+    let mut ebpf = loader.load(aya::include_bytes_aligned!(concat!(
         env!("OUT_DIR"),
         "/xlb-bpf"
     )))?;
